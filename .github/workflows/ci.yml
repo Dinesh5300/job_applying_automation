@@ -107,6 +107,7 @@ jobs:
           curl -fsS http://localhost:8000/health/ready
           curl -fsS http://localhost:8000/api/v1/status
           curl -fsS http://localhost:3000/ | grep -q "Job Applying Automation"
+          curl -fsS http://localhost:3000/api/status | grep -q '"dry_run":true'
 
       - name: Backup and restore drill
         run: python3 scripts/db_backup.py all

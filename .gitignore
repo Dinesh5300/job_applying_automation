@@ -27,6 +27,9 @@ out/
 *.tsbuildinfo
 npm-debug.log*
 
+# Vercel local project link / build output
+.vercel/
+
 # Docker / local data / backups
 pgdata/
 backups/

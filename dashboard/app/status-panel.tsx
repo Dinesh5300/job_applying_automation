@@ -24,7 +24,17 @@ type StatusResponse = {
   };
 };
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+async function readErrorMessage(response: Response): Promise<string> {
+  try {
+    const payload = (await response.json()) as { error?: unknown };
+    if (typeof payload.error === "string" && payload.error.length > 0) {
+      return payload.error;
+    }
+  } catch {
+    // Fall back to the HTTP status below when the body is not JSON.
+  }
+  return `API returned HTTP ${response.status}`;
+}
 
 function Flag({ label, value, tone }: { label: string; value: string; tone: "safe" | "warn" }) {
   return (
@@ -51,9 +61,10 @@ export default function StatusPanel() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const response = await fetch(`${API_URL}/api/v1/status`, { cache: "no-store" });
+      // Same-origin Route Handler bridges to the private FastAPI service.
+      const response = await fetch("/api/status", { cache: "no-store" });
       if (!response.ok) {
-        throw new Error(`API returned HTTP ${response.status}`);
+        throw new Error(await readErrorMessage(response));
       }
       const payload = (await response.json()) as StatusResponse;
       setStatus(payload);
@@ -87,7 +98,7 @@ export default function StatusPanel() {
 
       {error && !loading && (
         <p className="rounded-lg border border-rose-900 bg-rose-950/50 px-4 py-3 text-sm text-rose-200">
-          Could not load API status ({API_URL}): {error}
+          Could not load API status: {error}
         </p>
       )}
 

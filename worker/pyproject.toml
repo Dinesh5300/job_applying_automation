@@ -16,6 +16,9 @@ package = false
 [tool.uv.sources]
 job-db = { path = "../db", editable = true }
 
+[tool.vercel.scripts]
+build = "python -m app.vercel_setup"
+
 [dependency-groups]
 dev = [
     "httpx>=0.27",

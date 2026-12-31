@@ -21,17 +21,20 @@ worker/                 Python 3.12 worker + FastAPI service
   app/config.py         pydantic-settings config with safe defaults
   app/main.py           FastAPI app (/health, /health/ready, /api/v1/status)
   app/worker.py         Foundation worker process (later hosts the 7 runtime agents)
+  app/vercel_setup.py   Vercel API build hook: Alembic upgrade head under an advisory lock
   tests/                Unit tests + PostgreSQL integration tests
-db/                     PostgreSQL 16 schema (SQLAlchemy 2 + Alembic)
+db/                     PostgreSQL 16 schema (SQLAlchemy 2 + Alembic); library, not a service
   job_db/models.py      14 spec tables + audit_log, portal_policies, scoring_weights,
                         eval_cases, task_queue
   migrations/           Alembic environment + 0001_initial_schema
 dashboard/              Next.js App Router + TypeScript + Tailwind v4 (status page)
+  app/api/status/       Route Handler bridge to the private FastAPI service
 scripts/
   preflight.ps1         Environment gate
   db_backup.py          pg_dump backup + checksum + restore drill (stdlib only)
 .github/workflows/ci.yml  Lint, types, migrations, tests, dashboard build, compose drill
 docker-compose.yml      postgres, api, worker, dashboard
+vercel.json             Vercel project: dashboard + api services, worker daemon
 .env.example            Safe defaults + local dev placeholders
 ```
 
@@ -77,12 +80,55 @@ docker compose up -d --build --wait
 docker compose ps
 curl.exe -fsS http://localhost:8000/health/ready
 curl.exe -fsS http://localhost:8000/api/v1/status
+curl.exe -fsS http://localhost:3000/api/status
 # Dashboard: http://localhost:3000
 ```
 
 The API container runs `alembic -c /app/db/alembic.ini upgrade head` before
 starting uvicorn. The worker is a foundation process that verifies config + DB
 connectivity and idles until later phases add runtime agents.
+
+## Vercel deployment (one project, multiple services)
+
+`vercel.json` deploys the repo as **one Vercel project** with two services and
+one daemon (the project Root Directory must be the repo root):
+
+| Name | Kind | Root | Exposure | Notes |
+| --- | --- | --- | --- | --- |
+| `dashboard` | Next.js service | `dashboard/` | Public, catch-all `/(.*)` | Calls the API through its server-side `/api/status` Route Handler. |
+| `api` | FastAPI service | `worker/` | Internal only | `app.main:app`; the dashboard binding injects `API_URL` at runtime. |
+| `worker` | Daemon | `.` (Dockerfile `worker/Dockerfile`) | Internal, no ingress | Runs `python -m app.worker` in `iad1`, 1 instance. |
+
+- **`db/` is not a Vercel service.** It is the `job-db` Python package
+  (SQLAlchemy models + Alembic migrations) consumed by `worker/`. Vercel does
+  not host PostgreSQL, so create an external managed PostgreSQL database per
+  Vercel environment and set `DATABASE_URL` in that environment (a pooled
+  Neon/Supabase-style URL is recommended for serverless functions).
+  `postgres://` and `postgresql://` URLs are normalized to the psycopg 3 driver.
+- **Migrations:** the API service runs `python -m app.vercel_setup` as its
+  Vercel build hook (`[tool.vercel.scripts] build` in `worker/pyproject.toml`).
+  It applies `alembic upgrade head` under a PostgreSQL session advisory lock so
+  overlapping builds/deploys serialize. Use a separate database for Preview and
+  Production so preview builds cannot migrate production.
+- **Binding (who calls whom):** `dashboard` calls `api` using the caller-side
+  binding `{ "type": "service", "service": "api", "format": "url", "env": "API_URL" }`.
+  Vercel injects `API_URL` at runtime into the dashboard's server function. Do
+  **not** set `API_URL` in the Vercel project environment. Docker Compose sets
+  it to `http://api:8000`; host `next dev` falls back to `http://localhost:8000`.
+- **Browser path:** `dashboard/app/status-panel.tsx` fetches same-origin
+  `/api/status`; `dashboard/app/api/status/route.ts` server-side fetches
+  `${API_URL}/api/v1/status`. The FastAPI service therefore stays private and
+  needs no CORS configuration for the dashboard.
+- **Environment:** set `DATABASE_URL` and the safe-default flags (`DRY_RUN=true`,
+  `AUTO_SUBMIT_MODE=off`, etc.) for the Vercel project. Do not commit `.env`.
+  Add real secrets only when a later phase needs them.
+- **Verification locally:** Vercel CLI commands such as `vercel build` require a
+  Vercel login and a linked project, and `db_backup.py` needs a reachable
+  database. From this workspace without Vercel auth or hosted Postgres, local
+  checks cover the migration hook (run `python -m app.vercel_setup` with a
+  PostgreSQL `DATABASE_URL`), FastAPI/dashboard tests, the Next.js bridge build,
+  and the Compose stack. Full Vercel build/deploy must be verified after linking
+  the project in Vercel.
 
 ## Verification commands
 
@@ -132,6 +178,12 @@ Pop-Location
 # Full stack health
 docker compose up -d --build --wait
 docker compose ps
+curl.exe -fsS http://localhost:3000/api/status
+
+# Vercel migration hook (uses the same DATABASE_URL, psycopg URL normalization)
+Push-Location worker
+.\.venv\Scripts\python.exe -m app.vercel_setup
+Pop-Location
 ```
 
 Integration tests use `TEST_DATABASE_URL` (default

@@ -7,6 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
+from job_db.session import normalize_database_url
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -62,7 +63,7 @@ class Settings(BaseSettings):
     @field_validator("database_url")
     @classmethod
     def _validate_database_url(cls, value: str) -> str:
-        cleaned = value.strip()
+        cleaned = normalize_database_url(value)
         if not cleaned.startswith("postgresql"):
             raise ValueError("database_url must be a PostgreSQL URL")
         return cleaned

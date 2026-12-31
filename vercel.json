@@ -1,0 +1,40 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "services": {
+    "api": {
+      "root": "worker/",
+      "framework": "fastapi",
+      "entrypoint": "app.main:app"
+    },
+    "dashboard": {
+      "root": "dashboard/",
+      "framework": "nextjs",
+      "bindings": [
+        {
+          "type": "service",
+          "service": "api",
+          "format": "url",
+          "env": "API_URL"
+        }
+      ]
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/(.*)",
+      "destination": {
+        "service": "dashboard"
+      }
+    }
+  ],
+  "daemons": {
+    "worker": {
+      "root": ".",
+      "entrypoint": "worker/Dockerfile",
+      "command": ["python", "-m", "app.worker"],
+      "instances": {
+        "iad1": 1
+      }
+    }
+  }
+}

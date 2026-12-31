@@ -8,6 +8,7 @@ from logging.config import fileConfig
 from alembic import context
 from job_db import models  # noqa: F401  (registers all tables on Base.metadata)
 from job_db.base import Base
+from job_db.session import normalize_database_url
 from sqlalchemy import engine_from_config, pool
 
 config = context.config
@@ -22,7 +23,7 @@ def get_database_url() -> str:
     url = os.environ.get("DATABASE_URL") or config.get_main_option("sqlalchemy.url")
     if not url:
         raise RuntimeError("DATABASE_URL is not set and no sqlalchemy.url fallback exists")
-    return url
+    return normalize_database_url(url)
 
 
 def run_migrations_offline() -> None:

@@ -86,6 +86,23 @@ def test_settings_normalizes_mode_and_parses_allowlist() -> None:
     assert settings.cors_origin_list == ["http://localhost:3000", "https://app.example"]
 
 
+def test_settings_normalizes_hosted_postgres_urls() -> None:
+    for raw in (
+        "postgres://user:pass@db.example.com:5432/app?sslmode=require",
+        "postgresql://user:pass@db.example.com:5432/app?sslmode=require",
+    ):
+        settings = Settings(_env_file=None, database_url=raw)
+        assert settings.database_url == (
+            "postgresql+psycopg://user:pass@db.example.com:5432/app?sslmode=require"
+        )
+
+    explicit = Settings(
+        _env_file=None,
+        database_url="postgresql+psycopg://user:pass@db.example.com:5432/app",
+    )
+    assert explicit.database_url == "postgresql+psycopg://user:pass@db.example.com:5432/app"
+
+
 def test_public_status_never_exposes_database_url_or_secret() -> None:
     settings = Settings(
         _env_file=None,

@@ -81,7 +81,9 @@ services:
       - path: .env
         required: false
     environment:
-      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+      # Server-side bridge target inside the compose network (host dev uses
+      # http://localhost:8000 fallback when API_URL is unset).
+      API_URL: http://api:8000
     ports:
       - "${DASHBOARD_PORT:-3000}:3000"
     depends_on:
