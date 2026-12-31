@@ -1,0 +1,120 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Python (lint, types, migrations, tests)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: jobapp
+          POSTGRES_PASSWORD: jobapp-local
+          POSTGRES_DB: jobapp
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U jobapp -d jobapp"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql+psycopg://jobapp:jobapp-local@localhost:5432/jobapp
+      TEST_DATABASE_URL: postgresql+psycopg://jobapp:jobapp-local@localhost:5432/jobapp_test
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.28"
+          enable-cache: true
+          cache-dependency-glob: worker/uv.lock
+
+      - name: Sync dependencies (frozen lock)
+        run: uv sync --project worker --frozen
+
+      - name: Lint and format check
+        working-directory: worker
+        run: |
+          .venv/bin/ruff check app tests ../db/job_db ../db/migrations
+          .venv/bin/ruff format --check app tests ../db/job_db ../db/migrations
+
+      - name: Typecheck
+        working-directory: worker
+        run: .venv/bin/mypy app
+
+      - name: Apply migrations and check for model drift
+        run: |
+          worker/.venv/bin/alembic -c db/alembic.ini upgrade head
+          worker/.venv/bin/alembic -c db/alembic.ini check
+
+      - name: Tests (unit + PostgreSQL integration + migration roundtrip)
+        working-directory: worker
+        run: .venv/bin/python -m pytest
+
+  dashboard:
+    name: Dashboard (typecheck, build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dashboard
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build
+
+  compose-backup-drill:
+    name: Compose stack + backup/restore drill
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create local .env from example
+        run: cp .env.example .env
+
+      - name: Build and start the full stack (waits for healthy)
+        run: docker compose up -d --build --wait --wait-timeout 240
+
+      - name: Smoke-test API and dashboard
+        run: |
+          curl -fsS http://localhost:8000/health
+          curl -fsS http://localhost:8000/health/ready
+          curl -fsS http://localhost:8000/api/v1/status
+          curl -fsS http://localhost:3000/ | grep -q "Job Applying Automation"
+
+      - name: Backup and restore drill
+        run: python3 scripts/db_backup.py all
+
+      - name: Collect logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v

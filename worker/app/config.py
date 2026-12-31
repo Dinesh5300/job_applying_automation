@@ -1,0 +1,116 @@
+"""Application settings (env + .env) and conversion to the pure SafetyConfig."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.policy.types import AutoSubmitMode, SafetyConfig
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+class Settings(BaseSettings):
+    """Runtime settings. Safe defaults apply even when no env file exists."""
+
+    model_config = SettingsConfigDict(
+        env_file=(_REPO_ROOT / ".env", ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    app_name: str = "job-applying-automation"
+    app_env: Literal["development", "test", "production"] = "development"
+    log_level: str = "INFO"
+    database_url: str = "postgresql+psycopg://jobapp:jobapp-local@localhost:5432/jobapp"
+    cors_origins: str = "http://localhost:3000"
+
+    # Safety flags (AGENTS.md "Safety defaults (v2)").
+    dry_run: bool = True
+    auto_submit_mode: Literal["off", "probation", "live"] = "off"
+    auto_submit_probation_count: int = Field(default=10, ge=0, le=100_000)
+    auto_submit_adapter_allowlist: str = ""
+    voice_enabled: bool = False
+    automation_paused: bool = False
+    daily_llm_cost_cap_usd: Decimal = Field(default=Decimal("2"), ge=0)
+
+    @field_validator("auto_submit_mode", mode="before")
+    @classmethod
+    def _normalize_mode(cls, value: object) -> object:
+        return value.strip().lower() if isinstance(value, str) else value
+
+    @field_validator("dry_run", "voice_enabled", "automation_paused", mode="before")
+    @classmethod
+    def _strict_bool(cls, value: object) -> object:
+        # Reject ambiguous truthy strings instead of silently enabling a safety flag.
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            lowered = value.strip().lower()
+            if lowered in ("true", "1", "yes", "on"):
+                return True
+            if lowered in ("false", "0", "no", "off"):
+                return False
+        return value
+
+    @field_validator("database_url")
+    @classmethod
+    def _validate_database_url(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned.startswith("postgresql"):
+            raise ValueError("database_url must be a PostgreSQL URL")
+        return cleaned
+
+    @field_validator("log_level")
+    @classmethod
+    def _validate_log_level(cls, value: str) -> str:
+        allowed = {"CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"}
+        upper = value.strip().upper()
+        if upper not in allowed:
+            raise ValueError(f"log_level must be one of {sorted(allowed)}")
+        return upper
+
+    @property
+    def adapter_allowlist(self) -> frozenset[str]:
+        return frozenset(
+            item.strip().lower()
+            for item in self.auto_submit_adapter_allowlist.split(",")
+            if item.strip()
+        )
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [item.strip() for item in self.cors_origins.split(",") if item.strip()]
+
+    def to_safety_config(self) -> SafetyConfig:
+        return SafetyConfig(
+            dry_run=self.dry_run,
+            auto_submit_mode=AutoSubmitMode(self.auto_submit_mode),
+            auto_submit_probation_count=self.auto_submit_probation_count,
+            voice_enabled=self.voice_enabled,
+            automation_paused=self.automation_paused,
+            daily_llm_cost_cap_usd=self.daily_llm_cost_cap_usd,
+        )
+
+    def public_status(self) -> dict[str, object]:
+        """Non-secret status for the dashboard/API."""
+        return {
+            "dry_run": self.dry_run,
+            "auto_submit_mode": self.auto_submit_mode,
+            "auto_submit_probation_count": self.auto_submit_probation_count,
+            "auto_submit_adapter_allowlist": sorted(self.adapter_allowlist),
+            "voice_enabled": self.voice_enabled,
+            "automation_paused": self.automation_paused,
+            "daily_llm_cost_cap_usd": str(self.daily_llm_cost_cap_usd),
+        }
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
