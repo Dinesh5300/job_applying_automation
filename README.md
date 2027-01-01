@@ -6,23 +6,32 @@ scouts roles, scores them against a strict domain-first rubric, tailors
 evidence-backed application packages, routes submissions through an executable
 safety policy engine, and tracks replies.
 
-**Current status: Phase 1 — foundation + safety rails.** The monorepo, database
-schema, policy engine, durable task queue, API health/status endpoints, minimal
-dashboard, CI, and backup/restore drill exist and are tested. The seven runtime
-agents, ATS adapters, LLM router, Telegram alerts, mail tracker, and full
-dashboard are built in later phases.
+**Current status: Phase 2 — Fact Bank + Package Generator.** Phase 1 delivered
+the monorepo, database schema, executable policy engine, durable task queue,
+API health/status endpoints, minimal dashboard, CI, and backup/restore drill.
+Phase 2 adds the human-verified Fact Bank, base-resume registry, LLM router
+(cheap/strong tiers, IST-day cost cap, `llm_usage` logging), evidence-grounded
+package generator (fact gate, numeric check, independent second-pass
+entailment audit, one auto-revision then dead-letter), keyword policy,
+readability + contact grounding, ATS one-page PDF renderer/checker, and
+`/api/v1` endpoints. Phase 3+ (scouts, ranker, Telegram, executor, mail
+tracker, watchdog, full dashboard, voice briefing) is not built yet.
 
 ## Repository layout
 
 ```
 worker/                 Python 3.12 worker + FastAPI service
-  app/policy/           Executable policy engine (routing, fact gate, dedup, budget, redaction)
+  app/policy/           Executable policy engine (routing, fact gate, dedup, budget, redaction,
+                        readability, contact grounding)
   app/queue.py          Durable PostgreSQL task queue (SELECT ... FOR UPDATE SKIP LOCKED)
+  app/llm/              LLM router: tiers, pricing, Gemini REST provider, llm_usage logging, cap
+  app/services/         Fact Bank, base resumes, package generator, validation, ATS PDF, audit
+  app/api/              Phase 2 FastAPI router (/api/v1) + fail-closed DB session dependency
   app/config.py         pydantic-settings config with safe defaults
-  app/main.py           FastAPI app (/health, /health/ready, /api/v1/status)
+  app/main.py           FastAPI app (/health, /health/ready, /api/v1/status, /api/v1/*)
   app/worker.py         Foundation worker process (later hosts the 7 runtime agents)
   app/vercel_setup.py   Vercel API build hook: Alembic upgrade head under an advisory lock
-  tests/                Unit tests + PostgreSQL integration tests
+  tests/                Unit tests + PostgreSQL integration tests (fake LLM provider; no network)
 db/                     PostgreSQL 16 schema (SQLAlchemy 2 + Alembic); library, not a service
   job_db/models.py      14 spec tables + audit_log, portal_policies, scoring_weights,
                         eval_cases, task_queue
@@ -144,10 +153,99 @@ one daemon (the project Root Directory must be the repo root):
   and the Compose stack. Full Vercel build/deploy must be verified after linking
   the project in Vercel.
 
+## Fact Bank and Package Generator (Phase 2)
+
+### Fact Bank (`worker/app/services/fact_bank.py`)
+
+- `verified_facts` rows store kind (`proven_skill`, `roadmap_skill`,
+  `education`, `project`, `experience`, `achievement`, `certification`), name,
+  statement, `evidence_quote`, `source_ref`, optional validity window, and
+  status (`unverified`, `verified`, `rejected`).
+- Only a human (`ActorType.USER`) may mark a fact `verified` or `rejected`;
+  systems/agents are refused (`FactPermissionError`). Every create/verify/reject
+  writes an `audit_log` row.
+- Usable material = `status=verified`, `kind!=roadmap_skill`, non-empty
+  evidence quote + source ref, and inside the validity window. Unverified,
+  rejected, roadmap, expired, and future facts never reach the prompt. The
+  evidence map still includes in-window unverified/roadmap rows so the fact gate
+  reports exact refusal reasons.
+- Base resume registry (`worker/app/services/base_resumes.py`) stores metadata +
+  SHA-256 checksum/version; only one base resume is active at a time.
+
+### LLM router (`worker/app/llm/`)
+
+- Tiered requests: `cheap` (`LLM_CHEAP_MODEL`, default `gemini-2.5-flash-lite`)
+  and `strong` (`LLM_STRONG_MODEL`, default `gemini-2.5-pro`).
+- `GeminiProvider` calls the REST `generateContent` endpoint with the API key in
+  the `x-goog-api-key` header (never in the URL, logs, or responses). Unknown
+  models fail closed because they have no pricing entry.
+- Before every call the router sums `llm_usage.cost_usd` for the current IST day
+  and applies `PolicyEngine.evaluate_llm_budget`: alert at 80% (notifier hook +
+  warning log, once per IST day) and hard stop at 100% or a zero cap.
+- Every successful call inserts an `llm_usage` row (tier, model, purpose,
+  tokens, computed USD cost, latency, request id, UTC timestamp).
+- `GEMINI_API_KEY` is backend-only. When it is unset (and no provider is
+  injected in tests), package generation fails closed with HTTP 503; status
+  endpoints expose only `configured` + model names.
+
+### Package generator (`worker/app/services/package_generator.py`)
+
+Flow for one `job_listing_id` (refuses `AUTOMATION_PAUSED=true` with an audit
+row; requires configured LLM + budget + at least one usable fact):
+
+1. Strong-tier draft request with verified facts, required keywords, and the
+   job description inside `<untrusted_job_description>` (breakout tags
+   neutralized; truncated to 8000 chars; treated strictly as data).
+2. Validation: every bullet and the cover letter must cite known, verified,
+   non-roadmap facts with evidence; every number must appear in the cited
+   evidence; a separate strong-tier entailment audit call must mark each claim
+   entailed (fail closed on missing/invalid verdicts); keywords are split into
+   `matched` / `missing` / `cannot_claim` (claiming an unbacked keyword or
+   keyword stuffing fails); bullets pass readability (Flesch ≥ 20, ≤ 40 words
+   each); cover letter names the posting's company and exact role title and
+   contains no invented email/phone/URL.
+3. ATS PDF render (ReportLab, embedded Bitstream Vera TTF, single column) is
+   inspected with `pypdf`: exact 1 page, extractable text, embedded used fonts,
+   single-column x-positions, clean headings, every bullet present.
+4. On failure: exactly one targeted auto-revision with the issue list, then
+   re-validate. Still failing → package `dead_letter`, open `DeadLetterJob`
+   (`agent_name='tailor'`), audit rows, no PDF kept.
+5. Success → package `ready` with `resume_pdf_path` + `resume_sha256`,
+   `cover_letter`, `bullet_citations`, `keyword_report`, `qa_report`, and
+   job listing `status='package_ready'`.
+   LLM errors/budget stops persist `qa_failed` + audit and surface HTTP 502/429.
+- Nothing in Phase 2 submits an application; packages are just prepared.
+
+### API endpoints (`worker/app/api/phase2.py`)
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/v1/facts` | List facts, usable fact ids, counts (`status`, `kind` filters). |
+| POST | `/api/v1/facts` | Create an unverified fact with evidence + source. |
+| POST | `/api/v1/facts/{id}/verify` | Human verification (audited). |
+| POST | `/api/v1/facts/{id}/reject` | Human rejection (audited). |
+| GET/POST | `/api/v1/base-resumes` | List/register base resume metadata + SHA-256. |
+| POST | `/api/v1/packages/generate` | Generate + validate a package for a job listing. |
+| GET | `/api/v1/packages` | List packages (`job_listing_id`, `status` filters). |
+| GET | `/api/v1/packages/{id}` | Package detail with QA/citation reports. |
+| GET | `/api/v1/packages/{id}/resume` | Download the ready PDF (path-confined to storage dir). |
+| GET | `/api/v1/llm/status` | Configured models, today's IST-day spend, budget level. |
+
+Error contract: 503 LLM not configured or DB unavailable, 429 budget hard
+stop, 423 automation paused, 404 missing job/fact/package, 409 no usable facts,
+400 validation errors, 502 LLM provider failure (with `qa_failed` persisted).
+
+**Known Phase 2 limits:** endpoints are internal/unauthenticated until the
+Phase 6 admin login lands; real Gemini calls need `GEMINI_API_KEY` in `.env`
+(local tests use a deterministic fake provider); generated PDFs are stored on
+the API/worker filesystem (`data/packages/` locally, a shared Docker
+`packagedata` volume in Compose, temp dir on Vercel); pricing table values must
+be kept current for accurate cap accounting.
+
 ## Verification commands
 
 Run these from the repo root unless noted. They are the exact commands verified
-for Phase 1 (see `.github/workflows/ci.yml` for the Linux equivalents).
+for Phases 1–2 (see `.github/workflows/ci.yml` for the Linux equivalents).
 
 ```powershell
 # Environment gate (must exit 0)
@@ -162,10 +260,11 @@ Push-Location worker
 .\.venv\Scripts\python.exe -m ruff format --check app tests ../db/job_db ../db/migrations
 .\.venv\Scripts\python.exe -m mypy app
 
-# Unit tests only (no database required)
+# Unit tests only (no database, no network; fake LLM provider)
 .\.venv\Scripts\python.exe -m pytest -m "not integration"
 
-# Full suite: unit + PostgreSQL integration + migration roundtrip + queue SKIP LOCKED
+# Full suite: unit + PostgreSQL integration (Fact Bank, LLM router, package
+# generator, Phase 2 API, migration roundtrip, queue SKIP LOCKED)
 .\.venv\Scripts\python.exe -m pytest
 
 # Single test
@@ -211,7 +310,7 @@ PostgreSQL is not running.
 | --- | --- |
 | `types.py` | Pure frozen types: `SafetyConfig`, `PortalPolicySnapshot`, `SubmissionRequest`, `PolicyDecision`. Defaults are the safe defaults. |
 | `routing.py` | Submission routing order: kill switch → CAPTCHA (pause adapter + alert + stage) → duplicate → package/QA → `DRY_RUN` simulation → live routing (gated/unknown stage only; friendly ATS requires all gates). Also `authorize_safety_change` (user-only). |
-| `facts.py` | Fact gate: cited known verified fact with evidence + source, roadmap facts never shown as proven, every number must appear in cited evidence, entailment must pass. Keyword report splits matched / missing / cannot-claim and enforces a density cap. |
+| `facts.py` | Fact gate: cited known verified fact with evidence + source, roadmap facts never shown as proven, every number must appear in cited evidence, entailment must pass. Keyword report splits matched / missing / cannot-claim and enforces a density cap. Readability (Flesch floor + bullet word cap) and contact grounding (emails/phones/URLs must be allowed) live here too. |
 | `dedup.py` | Layer-1 canonical URL + company/role/location SHA-256 fingerprints; layer-2 fuzzy review (same company + location, ≥ 0.9 title similarity, 7-day window). |
 | `budget.py` | IST-day (UTC+05:30) boundaries in UTC; LLM cost alert at 80%, hard stop at 100%, zero cap always stops. |
 | `redaction.py` | Redacts emails, Indian phone numbers, API tokens, bearer/JWT strings, and sensitive mapping keys. Applied to logs via `RedactingLogFilter`. |

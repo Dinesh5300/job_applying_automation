@@ -20,12 +20,16 @@ from app.policy.dedup import (
 from app.policy.engine import PolicyEngine
 from app.policy.facts import (
     BulletClaim,
+    ContactGroundingDecision,
     FactEvidence,
     FactGateDecision,
     FactReasonCode,
     KeywordReport,
+    ReadabilityReport,
     evaluate_bullet_grounding,
+    evaluate_contact_grounding,
     evaluate_keywords,
+    evaluate_readability,
 )
 from app.policy.redaction import redact_mapping, redact_pii
 from app.policy.routing import authorize_safety_change, evaluate_submission
@@ -62,6 +66,7 @@ __all__ = [
     "BudgetDecision",
     "BudgetLevel",
     "BulletClaim",
+    "ContactGroundingDecision",
     "DedupCandidate",
     "DedupDecision",
     "DedupOutcome",
@@ -77,6 +82,7 @@ __all__ = [
     "PolicyEngine",
     "PortalCapability",
     "PortalPolicySnapshot",
+    "ReadabilityReport",
     "ReasonCode",
     "SafetyChangeDecision",
     "SafetyConfig",
@@ -86,9 +92,11 @@ __all__ = [
     "canonical_url_hash",
     "company_role_location_hash",
     "evaluate_bullet_grounding",
+    "evaluate_contact_grounding",
     "evaluate_dedup",
     "evaluate_keywords",
     "evaluate_llm_budget",
+    "evaluate_readability",
     "evaluate_submission",
     "ist_day_bounds_utc",
     "normalize_url",

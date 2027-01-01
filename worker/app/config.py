@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import tempfile
 from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
@@ -58,6 +59,20 @@ class Settings(BaseSettings):
     automation_paused: bool = False
     daily_llm_cost_cap_usd: Decimal = Field(default=Decimal("2"), ge=0)
 
+    # Phase 2: LLM router (Gemini API; the key never leaves the backend).
+    gemini_api_key: str = Field(default="", repr=False)
+    llm_cheap_model: str = "gemini-2.5-flash-lite"
+    llm_strong_model: str = "gemini-2.5-pro"
+    llm_timeout_seconds: float = Field(default=60.0, gt=0)
+
+    # Phase 2: package generator / candidate profile used in generated documents.
+    package_storage_dir: str = ""
+    candidate_name: str = "Dinesh Athiyannan"
+    candidate_email: str = "dinesh143code@gmail.com"
+    candidate_phone: str = ""
+    candidate_github: str = "https://github.com/Dinesh5300"
+    candidate_linkedin: str = "https://www.linkedin.com/in/dinesh-a-dev"
+
     @field_validator("auto_submit_mode", mode="before")
     @classmethod
     def _normalize_mode(cls, value: object) -> object:
@@ -100,6 +115,33 @@ class Settings(BaseSettings):
         return "database_url" in self.model_fields_set
 
     @property
+    def llm_configured(self) -> bool:
+        return bool(self.gemini_api_key.strip())
+
+    @property
+    def package_output_dir(self) -> Path:
+        configured = self.package_storage_dir.strip()
+        if configured:
+            return Path(configured).expanduser().resolve()
+        if is_vercel_environment():
+            return Path(tempfile.gettempdir()) / "job_applying_auto" / "packages"
+        return _REPO_ROOT / "data" / "packages"
+
+    @property
+    def candidate_contact_values(self) -> tuple[str, ...]:
+        return tuple(
+            value.strip()
+            for value in (
+                self.candidate_name,
+                self.candidate_email,
+                self.candidate_phone,
+                self.candidate_github,
+                self.candidate_linkedin,
+            )
+            if value and value.strip()
+        )
+
+    @property
     def adapter_allowlist(self) -> frozenset[str]:
         return frozenset(
             item.strip().lower()
@@ -131,6 +173,14 @@ class Settings(BaseSettings):
             "voice_enabled": self.voice_enabled,
             "automation_paused": self.automation_paused,
             "daily_llm_cost_cap_usd": str(self.daily_llm_cost_cap_usd),
+        }
+
+    def llm_public_status(self) -> dict[str, object]:
+        """Non-secret LLM router status for the dashboard/API."""
+        return {
+            "configured": self.llm_configured,
+            "cheap_model": self.llm_cheap_model,
+            "strong_model": self.llm_strong_model,
         }
 
 

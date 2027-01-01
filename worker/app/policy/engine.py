@@ -9,7 +9,14 @@ from decimal import Decimal
 from app.policy import budget, dedup, facts, redaction, routing
 from app.policy.budget import BudgetDecision
 from app.policy.dedup import DedupCandidate, DedupDecision
-from app.policy.facts import BulletClaim, FactEvidence, FactGateDecision, KeywordReport
+from app.policy.facts import (
+    BulletClaim,
+    ContactGroundingDecision,
+    FactEvidence,
+    FactGateDecision,
+    KeywordReport,
+    ReadabilityReport,
+)
 from app.policy.types import (
     ActorType,
     PolicyDecision,
@@ -21,12 +28,14 @@ from app.policy.types import (
 __all__ = [
     "BudgetDecision",
     "BulletClaim",
+    "ContactGroundingDecision",
     "DedupCandidate",
     "DedupDecision",
     "FactEvidence",
     "FactGateDecision",
     "KeywordReport",
     "PolicyEngine",
+    "ReadabilityReport",
     "SafetyConfig",
 ]
 
@@ -62,6 +71,22 @@ class PolicyEngine:
         return facts.evaluate_keywords(
             required_keywords, generated_text, fact_rows, max_density_pct=max_density_pct
         )
+
+    def evaluate_readability(
+        self,
+        bullets: str | Sequence[str],
+        *,
+        min_flesch: float = facts.DEFAULT_MIN_FLESCH_READING_EASE,
+        max_words_per_bullet: int = facts.DEFAULT_MAX_BULLET_WORDS,
+    ) -> ReadabilityReport:
+        return facts.evaluate_readability(
+            bullets, min_flesch=min_flesch, max_words_per_bullet=max_words_per_bullet
+        )
+
+    def evaluate_contact_grounding(
+        self, text: str, allowed_values: Sequence[str]
+    ) -> ContactGroundingDecision:
+        return facts.evaluate_contact_grounding(text, allowed_values)
 
     def evaluate_dedup(
         self,

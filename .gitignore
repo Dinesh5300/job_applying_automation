@@ -33,6 +33,7 @@ npm-debug.log*
 # Docker / local data / backups
 pgdata/
 backups/
+data/
 *.dump
 *.sql.gz
 

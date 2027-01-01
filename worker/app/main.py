@@ -1,4 +1,4 @@
-"""FastAPI application (Phase 1: health, readiness, non-secret safety status)."""
+"""FastAPI application (health, readiness, non-secret safety status, Phase 2 APIs)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,9 @@ from job_db.session import check_connection, make_engine
 from sqlalchemy import Engine
 
 from app import __version__
+from app.api.phase2 import router as phase2_router
 from app.config import Settings, get_settings
+from app.llm.types import LlmProvider
 from app.logging_setup import configure_logging
 from app.policy.types import (
     AUTO_SUBMIT_MIN_SCORE,
@@ -18,7 +20,9 @@ from app.policy.types import (
 )
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None, *, llm_provider: LlmProvider | None = None
+) -> FastAPI:
     resolved = settings or get_settings()
     configure_logging(resolved.log_level)
     engine: Engine = make_engine(resolved.database_url)
@@ -26,10 +30,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(
         title="Job_applying_auto API",
         version=__version__,
-        description="Phase 1 foundation API: health + safety status.",
+        description="Job_applying_auto API: health, safety status, Fact Bank, packages.",
     )
     app.state.settings = resolved
     app.state.engine = engine
+    app.state.llm_provider = llm_provider
 
     origins = resolved.cors_origin_list
     if origins:
@@ -37,7 +42,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             CORSMiddleware,
             allow_origins=origins,
             allow_credentials=False,
-            allow_methods=["GET"],
+            allow_methods=["GET", "POST"],
             allow_headers=["*"],
         )
 
@@ -63,6 +68,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "version": __version__,
             "app_env": resolved.app_env,
             "safety": resolved.public_status(),
+            "llm": resolved.llm_public_status(),
             "thresholds": {
                 "telegram_alert_min_score": str(TELEGRAM_ALERT_MIN_SCORE),
                 "tailor_min_score": str(TAILOR_MIN_SCORE),
@@ -70,6 +76,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             },
         }
 
+    app.include_router(phase2_router)
     return app
 
 

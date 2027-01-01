@@ -1,5 +1,12 @@
 {
   "skills": {
+    "cost-aware-llm-pipeline": {
+      "commit": "5f4c295bc1d4b8fc0196e2f5ae18a8a8392649e0",
+      "computedHash": "1cb7a3eedadde685d935199a53f380a0ad6c9bff6c2b26cfd4bc0a1f1e89cfcc",
+      "skillPath": "skills/cost-aware-llm-pipeline/SKILL.md",
+      "source": "affaan-m/ECC",
+      "sourceType": "github"
+    },
     "docker-compose-patterns": {
       "commit": "80c327c9d2303393b0604aa04a61bfe84bb0e739",
       "computedHash": "9cf1a77802ad89ca8f63c644663dd9fd14746ddec24d3c95bd289649dda2bf96",
@@ -28,11 +35,46 @@
       "source": "wshobson/agents",
       "sourceType": "github"
     },
+    "gemini-api-dev": {
+      "commit": "f4f25e3c8b55af599231b0a00f97dfd56d031cb2",
+      "computedHash": "5bc1314f484d47bcce05c7ad47a2f77709756a2bf57a93c663842306d78be429",
+      "skillPath": "skills/gemini-api-dev/SKILL.md",
+      "source": "google-gemini/gemini-skills",
+      "sourceType": "github"
+    },
+    "pdf": {
+      "commit": "719bc4d770751e89b8937629f83a2f87bcdef070",
+      "computedHash": "c9c58ce1e1c334d4beb50dfe97aee27aee1d074aed17b3aa1df03b8982028200",
+      "skillPath": "skills/pdf/SKILL.md",
+      "source": "anthropics/skills",
+      "sourceType": "github"
+    },
     "postgresql-table-design": {
       "commit": "6bd882757248cbe78282d8625b61fec169bf3045",
       "computedHash": "c2d9f4b5037b4320be0cc2489eeb287d3147477ae1f48b33f5f897e2c562ed06",
       "skillPath": "plugins/database-design/skills/postgresql-table-design/SKILL.md",
       "source": "wshobson/agents",
+      "sourceType": "github"
+    },
+    "resume-ats-optimizer": {
+      "commit": "74ae19e7c62b0516d1c298328e5544976c12da5d",
+      "computedHash": "2f5a3267a0a7c1e63ebf22575e46556992ec821ead006f85122fa2c0960aa3e7",
+      "skillPath": "skills/resume-ats-optimizer/SKILL.md",
+      "source": "Paramchoudhary/ResumeSkills",
+      "sourceType": "github"
+    },
+    "resume-bullet-writer": {
+      "commit": "74ae19e7c62b0516d1c298328e5544976c12da5d",
+      "computedHash": "51e277dea0f69a04de6a66b89797f3c84cf62c8d62370c2d144692e3f86c7d3b",
+      "skillPath": "skills/resume-bullet-writer/SKILL.md",
+      "source": "Paramchoudhary/ResumeSkills",
+      "sourceType": "github"
+    },
+    "resume-tailor": {
+      "commit": "74ae19e7c62b0516d1c298328e5544976c12da5d",
+      "computedHash": "6a492f7567cbb69e488b09dd35d34851d22f4a3a97f2f7223313c1f4aaa88b2b",
+      "skillPath": "skills/resume-tailor/SKILL.md",
+      "source": "Paramchoudhary/ResumeSkills",
       "sourceType": "github"
     },
     "security-audit": {

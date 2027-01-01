@@ -1,13 +1,15 @@
 [project]
 name = "job-worker"
 version = "0.1.0"
-description = "Worker + API for Job_applying_auto (Phase 1 foundation)"
+description = "Worker + API for Job_applying_auto (Phase 2: Fact Bank + Package Generator)"
 requires-python = ">=3.12"
 dependencies = [
     "job-db",
     "fastapi>=0.115",
     "pydantic-settings>=2.5",
     "uvicorn[standard]>=0.30",
+    "reportlab>=4.2",
+    "pypdf>=5.0",
 ]
 
 [tool.uv]
@@ -49,3 +51,7 @@ check_untyped_defs = true
 warn_return_any = true
 warn_unused_ignores = true
 no_implicit_optional = true
+
+[[tool.mypy.overrides]]
+module = ["reportlab", "reportlab.*"]
+ignore_missing_imports = true
