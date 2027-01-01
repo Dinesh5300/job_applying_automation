@@ -40,6 +40,7 @@ class FactInput:
     statement: str
     evidence_quote: str
     source_ref: str
+    code: str | None = None
     valid_from: date | None = None
     valid_until: date | None = None
 
@@ -51,6 +52,10 @@ class FactInput:
             if not isinstance(value, str) or not value.strip():
                 raise FactBankError(f"{field_name} is required and cannot be blank")
             object.__setattr__(self, field_name, value.strip())
+        if self.code is not None:
+            if not isinstance(self.code, str) or not self.code.strip():
+                raise FactBankError("code must be non-blank when provided")
+            object.__setattr__(self, "code", self.code.strip())
         if (
             self.valid_from is not None
             and self.valid_until is not None
@@ -59,12 +64,32 @@ class FactInput:
             raise FactBankError("valid_until must be on or after valid_from")
 
 
+# Completed roles/projects/degrees/certifications remain true after their end
+# date: valid_from/valid_until describe the historical period. Skill claims keep
+# expiry semantics (an expired skill fact fails closed).
+_PERIOD_BASED_FACT_KINDS: frozenset[str] = frozenset(
+    {
+        FactKind.PROJECT.value,
+        FactKind.EXPERIENCE.value,
+        FactKind.EDUCATION.value,
+        FactKind.CERTIFICATION.value,
+    }
+)
+
+
 def fact_is_current(row: VerifiedFact, *, on_date: date | None = None) -> bool:
-    """True when the fact's optional validity window includes ``on_date``."""
+    """True when the fact is usable on ``on_date``.
+
+    A future ``valid_from`` always excludes. A past ``valid_until`` excludes
+    ``proven_skill``/``roadmap_skill`` rows but not historical experience,
+    project, education, or certification facts.
+    """
     today = on_date or datetime.now(UTC).date()
     if row.valid_from is not None and row.valid_from > today:
         return False
-    return not (row.valid_until is not None and row.valid_until < today)
+    if row.valid_until is not None and row.valid_until < today:
+        return row.kind in _PERIOD_BASED_FACT_KINDS
+    return True
 
 
 def row_to_fact_evidence(row: VerifiedFact) -> FactEvidence:
@@ -99,7 +124,11 @@ class FactBankService:
         if desired is FactStatus.REJECTED and actor is not ActorType.USER:
             raise FactPermissionError("only the user can reject a fact")
 
+        if fact.code is not None and self.get_by_code(fact.code) is not None:
+            raise FactBankError(f"fact code {fact.code} already exists")
+
         row = VerifiedFact(
+            code=fact.code,
             kind=FactKind(fact.kind).value,
             name=fact.name,
             statement=fact.statement,
@@ -118,7 +147,7 @@ class FactBankService:
             entity_type="verified_fact",
             entity_id=row.id,
             summary=f"Created {row.kind} fact '{row.name}' as {row.status}",
-            after_state={"status": row.status, "kind": row.kind},
+            after_state={"status": row.status, "kind": row.kind, "code": row.code},
         )
         return row
 
@@ -127,6 +156,14 @@ class FactBankService:
         if row is None:
             raise FactNotFoundError(f"fact {fact_id} not found")
         return row
+
+    def get_by_code(self, code: str) -> VerifiedFact | None:
+        cleaned = code.strip()
+        if not cleaned:
+            return None
+        return self.session.scalars(
+            select(VerifiedFact).where(VerifiedFact.code == cleaned)
+        ).first()
 
     def verify(self, fact_id: int, *, actor_type: ActorType | str = ActorType.USER) -> VerifiedFact:
         actor = ActorType(actor_type)
@@ -180,12 +217,15 @@ class FactBankService:
         *,
         status: FactStatus | str | None = None,
         kind: FactKind | str | None = None,
+        code: str | None = None,
     ) -> Sequence[VerifiedFact]:
         stmt = select(VerifiedFact).order_by(VerifiedFact.id)
         if status is not None:
             stmt = stmt.where(VerifiedFact.status == FactStatus(status).value)
         if kind is not None:
             stmt = stmt.where(VerifiedFact.kind == FactKind(kind).value)
+        if code is not None:
+            stmt = stmt.where(VerifiedFact.code == code.strip())
         return list(self.session.scalars(stmt).all())
 
     def usable_facts(self, *, on_date: date | None = None) -> list[VerifiedFact]:

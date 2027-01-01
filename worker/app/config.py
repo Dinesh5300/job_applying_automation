@@ -73,6 +73,19 @@ class Settings(BaseSettings):
     candidate_github: str = "https://github.com/Dinesh5300"
     candidate_linkedin: str = "https://www.linkedin.com/in/dinesh-a-dev"
 
+    # Base resume / object storage. "local" keeps files under LOCAL_STORAGE_DIR
+    # (default: gitignored repo data/ or a temp dir on Vercel). "s3" uploads to any
+    # S3-compatible bucket (Supabase Storage S3 endpoint, Cloudflare R2, AWS S3).
+    object_storage_backend: Literal["local", "s3"] = "local"
+    local_storage_dir: str = ""
+    s3_bucket: str = ""
+    s3_endpoint_url: str = ""
+    s3_region: str = "us-east-1"
+    s3_access_key_id: str = Field(default="", repr=False)
+    s3_secret_access_key: str = Field(default="", repr=False)
+    s3_prefix: str = "job_applying_auto"
+    s3_force_path_style: bool = True
+
     @field_validator("auto_submit_mode", mode="before")
     @classmethod
     def _normalize_mode(cls, value: object) -> object:
@@ -119,13 +132,43 @@ class Settings(BaseSettings):
         return bool(self.gemini_api_key.strip())
 
     @property
+    def local_storage_root(self) -> Path:
+        """Root directory for local object storage (base resumes, packages)."""
+        configured = self.local_storage_dir.strip()
+        if configured:
+            return Path(configured).expanduser().resolve()
+        if is_vercel_environment():
+            return Path(tempfile.gettempdir()) / "job_applying_auto"
+        return _REPO_ROOT / "data"
+
+    @property
     def package_output_dir(self) -> Path:
         configured = self.package_storage_dir.strip()
         if configured:
             return Path(configured).expanduser().resolve()
-        if is_vercel_environment():
-            return Path(tempfile.gettempdir()) / "job_applying_auto" / "packages"
-        return _REPO_ROOT / "data" / "packages"
+        return self.local_storage_root / "packages"
+
+    @property
+    def object_storage_s3_configured(self) -> bool:
+        return bool(
+            self.s3_bucket.strip()
+            and self.s3_access_key_id.strip()
+            and self.s3_secret_access_key.strip()
+        )
+
+    @property
+    def object_storage_configured(self) -> bool:
+        if self.object_storage_backend == "s3":
+            return self.object_storage_s3_configured
+        return True
+
+    def storage_public_status(self) -> dict[str, object]:
+        """Non-secret object storage status for the dashboard/API."""
+        return {
+            "backend": self.object_storage_backend,
+            "configured": self.object_storage_configured,
+            "bucket": self.s3_bucket.strip() if self.object_storage_backend == "s3" else None,
+        }
 
     @property
     def candidate_contact_values(self) -> tuple[str, ...]:

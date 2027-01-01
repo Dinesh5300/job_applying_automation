@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from job_db.models import ApplicationPackage, BaseResume, VerifiedFact
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -25,6 +25,7 @@ from app.policy.engine import PolicyEngine
 from app.policy.types import ActorType, FactKind, FactStatus
 from app.services.base_resumes import (
     BaseResumeError,
+    BaseResumeNotFoundError,
     BaseResumeService,
 )
 from app.services.fact_bank import (
@@ -40,6 +41,12 @@ from app.services.package_generator import (
     JobListingNotFoundError,
     NoUsableFactsError,
     PackageGenerator,
+)
+from app.services.storage import (
+    StorageError,
+    StorageNotConfiguredError,
+    StorageObjectNotFoundError,
+    build_storage,
 )
 
 router = APIRouter(prefix="/api/v1")
@@ -57,6 +64,7 @@ class FactCreateRequest(BaseModel):
     statement: str = Field(min_length=1, max_length=2000)
     evidence_quote: str = Field(min_length=1, max_length=4000)
     source_ref: str = Field(min_length=1, max_length=1000)
+    code: str | None = Field(default=None, max_length=20)
     valid_from: date | None = None
     valid_until: date | None = None
 
@@ -66,6 +74,11 @@ class BaseResumeCreateRequest(BaseModel):
     file_path: str = Field(min_length=1, max_length=1000)
     version: int = Field(default=1, ge=1)
     is_active: bool = False
+    domain_tier: str | None = Field(default=None, max_length=200)
+    job_type: str | None = Field(default=None, max_length=40)
+    target_roles: list[str] = Field(default_factory=list)
+    fact_codes: list[str] = Field(default_factory=list)
+    roadmap_fact_codes: list[str] = Field(default_factory=list)
 
 
 class PackageGenerateRequest(BaseModel):
@@ -83,6 +96,7 @@ def _settings(request: Request) -> Settings:
 def _fact_dict(row: VerifiedFact) -> dict[str, Any]:
     return {
         "id": row.id,
+        "code": row.code,
         "kind": row.kind,
         "name": row.name,
         "statement": row.statement,
@@ -104,6 +118,13 @@ def _base_resume_dict(row: BaseResume) -> dict[str, Any]:
         "file_path": row.file_path,
         "sha256": row.sha256,
         "is_active": row.is_active,
+        "domain_tier": row.domain_tier,
+        "job_type": row.job_type,
+        "target_roles": list(row.target_roles or []),
+        "fact_codes": list(row.fact_codes or []),
+        "roadmap_fact_codes": list(row.roadmap_fact_codes or []),
+        "storage_backend": row.storage_backend,
+        "storage_key": row.storage_key,
         "created_at": row.created_at.isoformat() if row.created_at else None,
         "updated_at": row.updated_at.isoformat() if row.updated_at else None,
     }
@@ -133,9 +154,10 @@ def list_facts(
     session: SessionDep,
     status_filter: Annotated[FactStatus | None, Query(alias="status")] = None,
     kind: FactKind | None = None,
+    code: str | None = None,
 ) -> dict[str, object]:
     service = FactBankService(session)
-    rows = service.list_facts(status=status_filter, kind=kind)
+    rows = service.list_facts(status=status_filter, kind=kind, code=code)
     usable = service.usable_facts()
     counts = {
         "total": len(rows),
@@ -163,6 +185,7 @@ def create_fact(
                 statement=payload.statement,
                 evidence_quote=payload.evidence_quote,
                 source_ref=payload.source_ref,
+                code=payload.code,
                 valid_from=payload.valid_from,
                 valid_until=payload.valid_until,
             ),
@@ -231,12 +254,55 @@ def register_base_resume(
             version=payload.version,
             is_active=payload.is_active,
             actor_type=ActorType.USER,
+            domain_tier=payload.domain_tier,
+            job_type=payload.job_type,
+            target_roles=payload.target_roles,
+            fact_codes=payload.fact_codes,
+            roadmap_fact_codes=payload.roadmap_fact_codes,
         )
     except BaseResumeError as exc:
         session.rollback()
         raise HTTPException(status_code=400, detail=str(exc)) from None
     session.commit()
     return _base_resume_dict(row)
+
+
+@router.get("/base-resumes/{base_resume_id}/download")
+def download_base_resume(
+    base_resume_id: int,
+    request: Request,
+    session: SessionDep,
+) -> Response:
+    service = BaseResumeService(session)
+    try:
+        row = service.get(base_resume_id)
+    except BaseResumeNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    if not row.storage_key:
+        raise HTTPException(
+            status_code=404,
+            detail="base resume is not stored in managed object storage",
+        )
+    settings = _settings(request)
+    try:
+        storage = build_storage(settings)
+        content = storage.get(row.storage_key)
+    except StorageNotConfiguredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
+    except StorageObjectNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    except StorageError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    safe_name = "".join(
+        char if char.isalnum() or char in ("-", "_", ".") else "_" for char in row.name
+    )
+    if not safe_name.lower().endswith(".pdf"):
+        safe_name = f"{safe_name}_v{row.version}.pdf"
+    return Response(
+        content=content,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
+    )
 
 
 @router.post("/packages/generate")

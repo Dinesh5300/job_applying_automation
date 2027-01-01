@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import BinaryIO
 from xml.sax.saxutils import escape
 
 import reportlab
@@ -23,8 +24,10 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import Paragraph, SimpleDocTemplate
 
-_FONT_REGULAR = "ResumeSans"
-_FONT_BOLD = "ResumeSans-Bold"
+RESUME_FONT_REGULAR = "ResumeSans"
+RESUME_FONT_BOLD = "ResumeSans-Bold"
+_FONT_REGULAR = RESUME_FONT_REGULAR
+_FONT_BOLD = RESUME_FONT_BOLD
 _FONTS_REGISTERED = False
 _WHITESPACE_RE = re.compile(r"\s+")
 _TEXT_OPERATORS = (b"Tj", b"TJ", b"'", b'"')
@@ -85,13 +88,18 @@ def _register_fonts() -> None:
     _FONTS_REGISTERED = True
 
 
+def register_resume_fonts() -> None:
+    """Register the embedded Bitstream Vera fonts used by resume PDFs."""
+    _register_fonts()
+
+
 def _normalize(text: str) -> str:
     return _WHITESPACE_RE.sub(" ", text).strip()
 
 
 def render_resume_pdf(document: ResumeDocument, output_path: Path) -> Path:
     """Render a single-column resume PDF; caller validates it with AtsPdfReport."""
-    _register_fonts()
+    register_resume_fonts()
     output_path.parent.mkdir(parents=True, exist_ok=True)
     title_style = ParagraphStyle(
         "ResumeTitle",
@@ -230,13 +238,14 @@ def _x_positions(page: object, reader: PdfReader) -> list[float]:
 
 
 def inspect_resume_pdf(
-    pdf_path: Path,
+    pdf_path: Path | str | BinaryIO,
     *,
     expected_headings: tuple[str, ...] = (),
     expected_text_fragments: tuple[str, ...] = (),
 ) -> AtsPdfReport:
     """Run ATS checks: pages, text extraction, embedded fonts, single column, headings."""
-    reader = PdfReader(str(pdf_path))
+    source: Path | str | BinaryIO = str(pdf_path) if isinstance(pdf_path, Path) else pdf_path
+    reader = PdfReader(source)
     pages = list(reader.pages)
     page_count = len(pages)
     text_parts: list[str] = []

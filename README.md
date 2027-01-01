@@ -14,8 +14,12 @@ Phase 2 adds the human-verified Fact Bank, base-resume registry, LLM router
 package generator (fact gate, numeric check, independent second-pass
 entailment audit, one auto-revision then dead-letter), keyword policy,
 readability + contact grounding, ATS one-page PDF renderer/checker, and
-`/api/v1` endpoints. Phase 3+ (scouts, ranker, Telegram, executor, mail
-tracker, watchdog, full dashboard, voice briefing) is not built yet.
+`/api/v1` endpoints. The candidate seed bundle is imported into the local DB
+(56 facts `F001`–`F056`, all human-verified after starting `unverified`; 7
+roadmap facts kept separate) and all 10 base-resume variants are rendered as
+ATS-checked one-page PDFs stored through local / S3-compatible object storage.
+Phase 3+ (scouts, ranker, Telegram, executor, mail tracker, watchdog, full
+dashboard, voice briefing) is not built yet.
 
 ## Repository layout
 
@@ -25,22 +29,26 @@ worker/                 Python 3.12 worker + FastAPI service
                         readability, contact grounding)
   app/queue.py          Durable PostgreSQL task queue (SELECT ... FOR UPDATE SKIP LOCKED)
   app/llm/              LLM router: tiers, pricing, Gemini REST provider, llm_usage logging, cap
-  app/services/         Fact Bank, base resumes, package generator, validation, ATS PDF, audit
+  app/services/         Fact Bank, base resumes, storage (local/S3), reference resume PDFs,
+                        seed import, package generator, validation, ATS PDF, audit
   app/api/              Phase 2 FastAPI router (/api/v1) + fail-closed DB session dependency
   app/config.py         pydantic-settings config with safe defaults
   app/main.py           FastAPI app (/health, /health/ready, /api/v1/status, /api/v1/*)
+  app/seed_import.py    CLI: import seed facts (unverified -> verified) + register base resumes
   app/worker.py         Foundation worker process (later hosts the 7 runtime agents)
   app/vercel_setup.py   Vercel API build hook: Alembic upgrade head under an advisory lock
   tests/                Unit tests + PostgreSQL integration tests (fake LLM provider; no network)
 db/                     PostgreSQL 16 schema (SQLAlchemy 2 + Alembic); library, not a service
   job_db/models.py      14 spec tables + audit_log, portal_policies, scoring_weights,
                         eval_cases, task_queue
-  migrations/           Alembic environment + 0001_initial_schema
+  migrations/           Alembic environment + 0001_initial_schema, 0002_phase2_seed_metadata
 dashboard/              Next.js App Router + TypeScript + Tailwind v4 (status page)
   app/api/status/       Route Handler bridge to the private FastAPI service
 scripts/
   preflight.ps1         Environment gate
   db_backup.py          pg_dump backup + checksum + restore drill (stdlib only)
+data/                   gitignored runtime data: seed/ (candidate PII bundle), base_resumes/,
+                        packages/
 .github/workflows/ci.yml  Lint, types, migrations, tests, dashboard build, compose drill
 docker-compose.yml      postgres, api, worker, dashboard
 vercel.json             Vercel project: dashboard + api services, worker daemon
@@ -91,11 +99,19 @@ curl.exe -fsS http://localhost:8000/health/ready
 curl.exe -fsS http://localhost:8000/api/v1/status
 curl.exe -fsS http://localhost:3000/api/status
 # Dashboard: http://localhost:3000
+
+# 5. Import the candidate Fact Bank bundle + 10 base-resume PDFs
+#    (data/seed is gitignored because it contains candidate PII; see Phase 2 below)
+Push-Location worker
+.\.venv\Scripts\python.exe -m app.seed_import --seed-dir ..\data\seed
+Pop-Location
 ```
 
 The API container runs `alembic -c /app/db/alembic.ini upgrade head` before
 starting uvicorn. The worker is a foundation process that verifies config + DB
-connectivity and idles until later phases add runtime agents.
+connectivity and idles until later phases add runtime agents. Base-resume PDFs
+written to host `data/base_resumes/` are bind-mounted into the api/worker
+containers at `/app/data/base_resumes` so local downloads work end to end.
 
 ## Vercel deployment (one project, multiple services)
 
@@ -157,10 +173,10 @@ one daemon (the project Root Directory must be the repo root):
 
 ### Fact Bank (`worker/app/services/fact_bank.py`)
 
-- `verified_facts` rows store kind (`proven_skill`, `roadmap_skill`,
-  `education`, `project`, `experience`, `achievement`, `certification`), name,
-  statement, `evidence_quote`, `source_ref`, optional validity window, and
-  status (`unverified`, `verified`, `rejected`).
+- `verified_facts` rows store a stable seed `code` (`F001`…), kind
+  (`proven_skill`, `roadmap_skill`, `project`, `experience`, `education`,
+  `certification`), name, statement, `evidence_quote`, `source_ref`, optional
+  validity window, and status (`unverified`, `verified`, `rejected`).
 - Only a human (`ActorType.USER`) may mark a fact `verified` or `rejected`;
   systems/agents are refused (`FactPermissionError`). Every create/verify/reject
   writes an `audit_log` row.
@@ -168,9 +184,63 @@ one daemon (the project Root Directory must be the repo root):
   evidence quote + source ref, and inside the validity window. Unverified,
   rejected, roadmap, expired, and future facts never reach the prompt. The
   evidence map still includes in-window unverified/roadmap rows so the fact gate
-  reports exact refusal reasons.
+  reports exact refusal reasons. `valid_from`/`valid_until` describe the
+  historical period for `experience`, `project`, `education`, and
+  `certification` (a completed role stays true after its end date), while a
+  future `valid_from` always excludes and skill facts keep expiry semantics.
 - Base resume registry (`worker/app/services/base_resumes.py`) stores metadata +
-  SHA-256 checksum/version; only one base resume is active at a time.
+  SHA-256 checksum/version; only one base resume is active at a time. Rows also
+  carry `domain_tier`, `job_type`, `target_roles`, `fact_codes`,
+  `roadmap_fact_codes`, and object-storage location (`storage_backend`,
+  `storage_key`).
+
+### Seed import, 10 base resumes, and object storage
+
+Seed files live in gitignored `data/seed/` (candidate profile, job preferences,
+`F001`–`F056` facts, 10-variant manifest, and `resumes/*.md`). They are not
+committed; copy the bundle into `data/seed/` on a new machine before importing.
+`worker/app/services/seed_import.py` + `python -m app.seed_import`:
+
+- validates resolved profile/preferences (no `CONFIRM_BEFORE_ENABLE` or resume
+  placeholders remain), partial dates (`YYYY`, `YYYY-MM`, `YYYY-MM-DD`), and
+  manifest mapping (proven codes can never point at roadmap facts and vice
+  versa);
+- imports all 56 facts as `unverified`, then marks the seed-approved rows
+  verified as `ActorType.USER` (audited); roadmap facts (`F021`–`F027`) stay
+  `kind=roadmap_skill` and are excluded from usable facts;
+- render each markdown variant with `reference_resumes.py` into an ATS-safe
+  one-page PDF (ReportLab embedded Bitstream Vera, single column, auto-fit,
+  byte-deterministic), verifies it with `inspect_resume_pdf`, and registers it
+  with its manifest fact/roadmap mapping. Variant
+  `01_robotics_autonomy_ros2_roadmap` is the single active default;
+- is idempotent: re-running skips existing fact codes / resume versions.
+
+Resolved bundle decisions: location `Komarapalayam, Salem, Tamil Nadu, India`
+with Bengaluru-preferred relocation wording; `+91 8825828926` included on the
+PDFs (`CANDIDATE_PHONE` in `.env`); `earliest_start_date` = immediate
+internships / June 2027 full-time; stipend floor ₹10,000/month; CTC floor 6.0
+LPA; unpaid internships rejected except top research labs; `F010` Python =
+intermediate (simulation, CV & CLI); `F038` = fork/customization of
+Breakthrough/DVR-Scan with upstream attribution; no excluded companies.
+
+Object storage (`worker/app/services/storage.py`) supports:
+
+- `OBJECT_STORAGE_BACKEND=local` (default): files under `LOCAL_STORAGE_DIR`
+  (host default: repo `data/`; Compose: `/app/data`; Vercel without S3: temp).
+- `OBJECT_STORAGE_BACKEND=s3`: any S3-compatible bucket, including **Supabase
+  Storage**. Create a bucket, generate S3 access keys, and set in `.env`/Vercel
+  env (never commit): `S3_BUCKET`, `S3_ENDPOINT_URL=https://<project-ref>.storage.supabase.co/storage/v1/s3`,
+  `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, optional
+  `S3_PREFIX=job_applying_auto`, `S3_FORCE_PATH_STYLE=true`. Keep the bucket
+  private and serve files through the API. After switching backends, run
+  `python -m app.seed_import --seed-dir data/seed --resync-storage` to re-render
+  and upload the 10 PDFs, update `base_resumes`, and audit `base_resume.resynced`.
+  `/api/v1/status` exposes only `storage: {backend, configured, bucket}`.
+
+The imported local state contains 56 verified facts (49 usable), 10 base
+resume rows (1 active), all 10 PDFs one page with extractable text, embedded
+fonts, and clean headings, and audit rows `56 fact.created` + `56 fact.verified`
++ `10 base_resume.registered` (all user-attributed).
 
 ### LLM router (`worker/app/llm/`)
 
@@ -220,11 +290,12 @@ row; requires configured LLM + budget + at least one usable fact):
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/api/v1/facts` | List facts, usable fact ids, counts (`status`, `kind` filters). |
-| POST | `/api/v1/facts` | Create an unverified fact with evidence + source. |
+| GET | `/api/v1/facts` | List facts, usable fact ids, counts (`status`, `kind`, `code` filters). |
+| POST | `/api/v1/facts` | Create an unverified fact with evidence + source (optional stable `code`). |
 | POST | `/api/v1/facts/{id}/verify` | Human verification (audited). |
 | POST | `/api/v1/facts/{id}/reject` | Human rejection (audited). |
-| GET/POST | `/api/v1/base-resumes` | List/register base resume metadata + SHA-256. |
+| GET/POST | `/api/v1/base-resumes` | List/register base resume metadata, mapping, SHA-256. |
+| GET | `/api/v1/base-resumes/{id}/download` | Download a storage-managed base resume PDF (503 if S3 unconfigured). |
 | POST | `/api/v1/packages/generate` | Generate + validate a package for a job listing. |
 | GET | `/api/v1/packages` | List packages (`job_listing_id`, `status` filters). |
 | GET | `/api/v1/packages/{id}` | Package detail with QA/citation reports. |
@@ -237,10 +308,14 @@ stop, 423 automation paused, 404 missing job/fact/package, 409 no usable facts,
 
 **Known Phase 2 limits:** endpoints are internal/unauthenticated until the
 Phase 6 admin login lands; real Gemini calls need `GEMINI_API_KEY` in `.env`
-(local tests use a deterministic fake provider); generated PDFs are stored on
-the API/worker filesystem (`data/packages/` locally, a shared Docker
-`packagedata` volume in Compose, temp dir on Vercel); pricing table values must
-be kept current for accurate cap accounting.
+(local tests use a deterministic fake provider); tailored package PDFs are
+stored on the API/worker filesystem (`data/packages/` locally, a shared Docker
+`packagedata` volume in Compose, temp dir on Vercel); base-resume PDFs are
+stored locally under `data/base_resumes/` (verified locally) — the
+S3-compatible/Supabase adapter is covered by unit tests with a fake client but
+has not been exercised against a live Supabase bucket because no storage
+credentials exist yet (set them in `.env` and run `--resync-storage`); pricing
+table values must be kept current for accurate cap accounting.
 
 ## Verification commands
 
@@ -263,9 +338,14 @@ Push-Location worker
 # Unit tests only (no database, no network; fake LLM provider)
 .\.venv\Scripts\python.exe -m pytest -m "not integration"
 
-# Full suite: unit + PostgreSQL integration (Fact Bank, LLM router, package
-# generator, Phase 2 API, migration roundtrip, queue SKIP LOCKED)
+# Full suite: unit + PostgreSQL integration (Fact Bank, seed import, reference
+# resume PDFs, storage, LLM router, package generator, Phase 2 API, migration
+# roundtrip, queue SKIP LOCKED)
 .\.venv\Scripts\python.exe -m pytest
+
+# Seed import (idempotent; start unverified -> user verify; register 10 PDFs)
+# Requires data\seed\ on disk. Add --resync-storage after configuring S3/Supabase.
+.\.venv\Scripts\python.exe -m app.seed_import --seed-dir ..\data\seed
 
 # Single test
 .\.venv\Scripts\python.exe -m pytest tests\test_policy_routing.py -k captcha
@@ -333,6 +413,8 @@ indexes as well as the policy engine — e.g. `captcha_allowed = false` always,
 gated portals can never auto-submit, active scoring weights require
 `eval_cases_passed` and `approved_by`, `dry_run_submitted` applications require
 a `DRY-RUN-…` receipt, and active `task_queue` dedupe keys are unique.
+Migration `0002_phase2_seed_metadata` adds the unique `verified_facts.code`
+seed key plus base-resume mapping/storage columns and their CHECK constraints.
 
 ## Backup and restore drill
 

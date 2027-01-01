@@ -59,11 +59,15 @@ class VerifiedFact(Base):
             "valid_until IS NULL OR valid_from IS NULL OR valid_until >= valid_from",
             name="validity_window_ordered",
         ),
+        CheckConstraint("code IS NULL OR length(btrim(code)) > 0", name="code_not_blank"),
+        UniqueConstraint("code", name="uq_verified_facts_code"),
         Index("ix_verified_facts_status", "status"),
         Index("ix_verified_facts_kind", "kind"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    # Stable seed code (e.g. "F001") used to link manifests/resumes to facts across environments.
+    code: Mapped[str | None] = mapped_column(Text, nullable=True)
     kind: Mapped[str] = mapped_column(Text, nullable=False)
     name: Mapped[str] = mapped_column(Text, nullable=False)
     statement: Mapped[str] = mapped_column(Text, nullable=False)
@@ -86,6 +90,11 @@ class BaseResume(Base):
         UniqueConstraint("name", "version", name="uq_base_resumes_name_version"),
         CheckConstraint("version > 0", name="version_positive"),
         CheckConstraint(f"sha256 ~ '{SHA256_PATTERN}'", name="sha256_hex"),
+        CheckConstraint("storage_backend IN ('local', 's3')", name="storage_backend_valid"),
+        CheckConstraint(
+            "job_type IS NULL OR job_type IN ('internship', 'new_grad', 'both')",
+            name="job_type_valid",
+        ),
         Index("ix_base_resumes_is_active", "is_active"),
     )
 
@@ -95,6 +104,23 @@ class BaseResume(Base):
     file_path: Mapped[str] = mapped_column(Text, nullable=False)
     sha256: Mapped[str] = mapped_column(Text, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    # Manifest metadata used to pick the right base resume for a job and trace its facts.
+    domain_tier: Mapped[str | None] = mapped_column(Text, nullable=True)
+    job_type: Mapped[str | None] = mapped_column(Text, nullable=True)
+    target_roles: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, server_default=EMPTY_JSONB_LIST
+    )
+    fact_codes: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, server_default=EMPTY_JSONB_LIST
+    )
+    roadmap_fact_codes: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, server_default=EMPTY_JSONB_LIST
+    )
+    # Object storage location: backend "local" (path under local storage root) or "s3".
+    storage_backend: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'local'")
+    )
+    storage_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

@@ -51,6 +51,8 @@ def test_fact_input_validation_errors() -> None:
     with pytest.raises(FactBankError):
         _fact_input(source_ref=" ")
     with pytest.raises(FactBankError):
+        _fact_input(code="   ")
+    with pytest.raises(FactBankError):
         _fact_input(valid_from=datetime(2027, 2, 1).date(), valid_until=datetime(2027, 1, 1).date())
     with pytest.raises(ValueError):
         _fact_input(kind="not_a_kind")
@@ -183,6 +185,109 @@ def test_usable_facts_exclude_roadmap_unverified_expired_and_future(db_session: 
     assert [row.id for row in roadmap_rows] == [roadmap.id]
 
 
+def test_historical_period_facts_remain_usable_after_end_date(db_session: Session) -> None:
+    service = FactBankService(db_session)
+    today = datetime.now(UTC).date()
+    yesterday = today - timedelta(days=1)
+    tomorrow = today + timedelta(days=1)
+
+    completed_experience = service.create(
+        _fact_input(
+            kind=FactKind.EXPERIENCE,
+            code="F901",
+            name="Director",
+            statement="Completed role.",
+            valid_from=yesterday - timedelta(days=30),
+            valid_until=yesterday,
+        ),
+        actor_type=ActorType.USER,
+        status=FactStatus.VERIFIED,
+    )
+    completed_project = service.create(
+        _fact_input(
+            kind=FactKind.PROJECT,
+            code="F902",
+            name="Project",
+            statement="Completed project.",
+            valid_until=yesterday,
+        ),
+        actor_type=ActorType.USER,
+        status=FactStatus.VERIFIED,
+    )
+    completed_education = service.create(
+        _fact_input(
+            kind=FactKind.EDUCATION,
+            code="F903",
+            name="Degree",
+            statement="Completed degree.",
+            valid_until=yesterday,
+        ),
+        actor_type=ActorType.USER,
+        status=FactStatus.VERIFIED,
+    )
+    completed_certification = service.create(
+        _fact_input(
+            kind=FactKind.CERTIFICATION,
+            code="F904",
+            name="Certification",
+            statement="Completed certification.",
+            valid_until=yesterday,
+        ),
+        actor_type=ActorType.USER,
+        status=FactStatus.VERIFIED,
+    )
+    expired_skill = service.create(
+        _fact_input(
+            code="F905",
+            name="Expired skill",
+            statement="Expired skill fact.",
+            valid_until=yesterday,
+        ),
+        actor_type=ActorType.USER,
+        status=FactStatus.VERIFIED,
+    )
+    future_historical = service.create(
+        _fact_input(
+            kind=FactKind.EXPERIENCE,
+            code="F906",
+            name="Future role",
+            statement="Future role.",
+            valid_from=tomorrow,
+        ),
+        actor_type=ActorType.USER,
+        status=FactStatus.VERIFIED,
+    )
+
+    assert fact_is_current(completed_experience, on_date=today) is True
+    assert fact_is_current(completed_project, on_date=today) is True
+    assert fact_is_current(completed_education, on_date=today) is True
+    assert fact_is_current(completed_certification, on_date=today) is True
+    assert fact_is_current(expired_skill, on_date=today) is False
+    assert fact_is_current(future_historical, on_date=today) is False
+
+    usable_ids = {row.id for row in service.usable_facts()}
+    assert {
+        completed_experience.id,
+        completed_project.id,
+        completed_education.id,
+        completed_certification.id,
+    } <= usable_ids
+    assert expired_skill.id not in usable_ids
+    assert future_historical.id not in usable_ids
+
+    evidence_map = service.evidence_map()
+    assert str(completed_experience.id) in evidence_map
+    assert str(expired_skill.id) not in evidence_map
+    assert str(future_historical.id) not in evidence_map
+
+    # Stable seed codes are unique and queryable.
+    assert service.get_by_code("F901") is not None
+    assert service.get_by_code("F901").id == completed_experience.id  # type: ignore[union-attr]
+    assert [row.code for row in service.list_facts(code="F902")] == ["F902"]
+    with pytest.raises(FactBankError, match="already exists"):
+        service.create(_fact_input(code="F901", name="Duplicate", statement="Duplicate."))
+
+
 def test_base_resume_registration_checksum_versioning_and_audit(
     db_session: Session, tmp_path: Path
 ) -> None:
@@ -224,3 +329,84 @@ def test_base_resume_registration_checksum_versioning_and_audit(
     stored = db_session.scalars(select(BaseResume).order_by(BaseResume.id)).all()
     assert [row.version for row in stored] == [1, 2]
     assert db_session.scalars(select(VerifiedFact)).all() == []
+
+
+def test_base_resume_content_registration_storage_and_resync(
+    db_session: Session, tmp_path: Path
+) -> None:
+    from app.services.storage import LocalStorage
+
+    storage_a = LocalStorage(tmp_path / "storage_a")
+    storage_b = LocalStorage(tmp_path / "storage_b")
+    service = BaseResumeService(db_session)
+    content = b"%PDF-1.4\nmanaged base resume fixture\n"
+    expected_sha = hashlib.sha256(content).hexdigest()
+    row = service.register_content(
+        name="01_robotics_autonomy_ros2_roadmap",
+        content=content,
+        storage_key="base_resumes/01/v1/01.pdf",
+        storage=storage_a,
+        version=1,
+        is_active=True,
+        domain_tier="#1 Robotics",
+        job_type="both",
+        target_roles=["Robotics Software Intern"],
+        fact_codes=["F001", "F002"],
+        roadmap_fact_codes=["F021"],
+    )
+    assert row.storage_backend == "local"
+    assert row.storage_key == "base_resumes/01/v1/01.pdf"
+    assert row.file_path == str(storage_a.root / "base_resumes" / "01" / "v1" / "01.pdf")
+    assert row.sha256 == expected_sha
+    assert row.domain_tier == "#1 Robotics"
+    assert row.job_type == "both"
+    assert row.target_roles == ["Robotics Software Intern"]
+    assert row.fact_codes == ["F001", "F002"]
+    assert row.roadmap_fact_codes == ["F021"]
+    assert storage_a.get("base_resumes/01/v1/01.pdf") == content
+
+    with pytest.raises(BaseResumeError):
+        service.register_content(
+            name="empty",
+            content=b"",
+            storage_key="base_resumes/empty.pdf",
+            storage=storage_a,
+        )
+    with pytest.raises(BaseResumeError):
+        service.register_content(
+            name="traversal",
+            content=content,
+            storage_key="../escape.pdf",
+            storage=storage_a,
+        )
+    with pytest.raises(BaseResumeError):
+        service.register_content(
+            name="01_robotics_autonomy_ros2_roadmap",
+            content=content,
+            storage_key="base_resumes/duplicate.pdf",
+            storage=storage_a,
+            version=1,
+        )
+    with pytest.raises(BaseResumeError):
+        service.register_content(
+            name="bad_job_type",
+            content=content,
+            storage_key="base_resumes/bad.pdf",
+            storage=storage_a,
+            job_type="contract",
+        )
+
+    resynced = service.resync_storage(
+        row.id,
+        content=content,
+        storage_key="base_resumes/01/v1/01.pdf",
+        storage=storage_b,
+    )
+    assert resynced.file_path == str(storage_b.root / "base_resumes" / "01" / "v1" / "01.pdf")
+    assert storage_b.get("base_resumes/01/v1/01.pdf") == content
+    assert resynced.sha256 == expected_sha
+    actions = [
+        entry.action for entry in db_session.scalars(select(AuditLog).order_by(AuditLog.id)).all()
+    ]
+    assert actions.count("base_resume.registered") == 1
+    assert actions.count("base_resume.resynced") == 1

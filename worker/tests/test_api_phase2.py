@@ -107,6 +107,7 @@ def test_status_exposes_llm_public_status_without_api_key(
         "cheap_model": "gemini-2.5-flash-lite",
         "strong_model": "gemini-2.5-pro",
     }
+    assert body["storage"] == {"backend": "local", "configured": True, "bucket": None}
     assert SECRET_KEY not in response.text
     assert "gemini_api_key" not in response.text
 
@@ -120,13 +121,18 @@ def test_fact_api_create_verify_reject_list(
         "statement": "Built ROS 2 navigation nodes for a robot.",
         "evidence_quote": "Developed ROS 2 Nav2 navigation stack, 3,000 lines.",
         "source_ref": "github.com/Dinesh5300/robot-nav",
+        "code": "F900",
     }
     with _client(migrated_database_url, tmp_path) as client:
         created = client.post("/api/v1/facts", json=payload)
         assert created.status_code == 201
         body = created.json()
         assert body["status"] == "unverified"
+        assert body["code"] == "F900"
         fact_id = body["id"]
+
+        duplicate_code = client.post("/api/v1/facts", json=payload)
+        assert duplicate_code.status_code == 400
 
         listed = client.get("/api/v1/facts")
         assert listed.status_code == 200
@@ -134,6 +140,11 @@ def test_fact_api_create_verify_reject_list(
         assert [item["id"] for item in listed_body["facts"]] == [fact_id]
         assert listed_body["usable_fact_ids"] == []
         assert listed_body["counts"] == {"total": 1, "verified": 0, "roadmap": 0}
+
+        by_code = client.get("/api/v1/facts", params={"code": "F900"})
+        assert by_code.status_code == 200
+        assert [item["id"] for item in by_code.json()["facts"]] == [fact_id]
+        assert client.get("/api/v1/facts", params={"code": "F999"}).json()["facts"] == []
 
         verified = client.post(f"/api/v1/facts/{fact_id}/verify")
         assert verified.status_code == 200
@@ -175,12 +186,29 @@ def test_base_resume_api_registers_and_lists(
                 "file_path": str(base_file),
                 "version": 1,
                 "is_active": True,
+                "domain_tier": "#1 Robotics",
+                "job_type": "both",
+                "target_roles": ["Robotics Software Intern"],
+                "fact_codes": ["F001", "F002"],
+                "roadmap_fact_codes": ["F021"],
             },
         )
         assert created.status_code == 201
         body = created.json()
         assert body["sha256"] == expected_sha
         assert body["is_active"] is True
+        assert body["domain_tier"] == "#1 Robotics"
+        assert body["job_type"] == "both"
+        assert body["target_roles"] == ["Robotics Software Intern"]
+        assert body["fact_codes"] == ["F001", "F002"]
+        assert body["roadmap_fact_codes"] == ["F021"]
+        assert body["storage_backend"] == "local"
+        assert body["storage_key"] is None
+
+        # Legacy path-only rows are intentionally not downloadable via the API.
+        not_managed = client.get(f"/api/v1/base-resumes/{body['id']}/download")
+        assert not_managed.status_code == 404
+        assert client.get("/api/v1/base-resumes/999999/download").status_code == 404
 
         duplicate = client.post(
             "/api/v1/base-resumes",
@@ -197,6 +225,57 @@ def test_base_resume_api_registers_and_lists(
         listed = client.get("/api/v1/base-resumes")
         assert listed.status_code == 200
         assert [item["id"] for item in listed.json()["base_resumes"]] == [body["id"]]
+
+
+def test_base_resume_download_from_managed_storage(
+    migrated_database_url: str,
+    db_engine: Engine,
+    tmp_path: Path,
+    clean_phase2_tables: None,
+) -> None:
+    from app.services.base_resumes import BaseResumeService
+    from app.services.storage import LocalStorage
+
+    storage_root = tmp_path / "storage"
+    content = b"%PDF-1.4\nmanaged base resume download fixture\n"
+    expected_sha = hashlib.sha256(content).hexdigest()
+    with Session(db_engine, expire_on_commit=False) as session:
+        row = BaseResumeService(session).register_content(
+            name="01_robotics_autonomy_ros2_roadmap",
+            content=content,
+            storage_key="base_resumes/01/v1/01.pdf",
+            storage=LocalStorage(storage_root),
+            version=1,
+            is_active=True,
+            job_type="both",
+        )
+        session.commit()
+        resume_id = row.id
+
+    with _client(
+        migrated_database_url,
+        tmp_path,
+        local_storage_dir=str(storage_root),
+    ) as client:
+        downloaded = client.get(f"/api/v1/base-resumes/{resume_id}/download")
+        assert downloaded.status_code == 200
+        assert downloaded.headers["content-type"] == "application/pdf"
+        assert "01_robotics_autonomy_ros2_roadmap" in downloaded.headers["content-disposition"]
+        assert downloaded.content == content
+        assert hashlib.sha256(downloaded.content).hexdigest() == expected_sha
+
+    with _client(
+        migrated_database_url,
+        tmp_path,
+        local_storage_dir=str(storage_root),
+        object_storage_backend="s3",
+        s3_bucket="",
+        s3_access_key_id="",
+        s3_secret_access_key="",
+    ) as client:
+        unconfigured = client.get(f"/api/v1/base-resumes/{resume_id}/download")
+        assert unconfigured.status_code == 503
+        assert "S3_BUCKET" in unconfigured.json()["detail"]
 
 
 def test_generate_package_api_ready_and_download_resume(

@@ -34,10 +34,13 @@ services:
         required: false
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-jobapp}:${POSTGRES_PASSWORD:?Copy .env.example to .env and set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-jobapp}
+      LOCAL_STORAGE_DIR: /app/data
     ports:
       - "${API_PORT:-8000}:8000"
     volumes:
       - packagedata:/app/data/packages
+      # Share host-generated base resume PDFs with the container (gitignored data/).
+      - ./data/base_resumes:/app/data/base_resumes
     depends_on:
       postgres:
         condition: service_healthy
@@ -63,8 +66,10 @@ services:
         required: false
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-jobapp}:${POSTGRES_PASSWORD:?Copy .env.example to .env and set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-jobapp}
+      LOCAL_STORAGE_DIR: /app/data
     volumes:
       - packagedata:/app/data/packages
+      - ./data/base_resumes:/app/data/base_resumes
     depends_on:
       postgres:
         condition: service_healthy

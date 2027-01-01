@@ -20,7 +20,9 @@ ENV PATH="/app/worker/.venv/bin:$PATH" \
 
 WORKDIR /app/worker
 
-RUN useradd --create-home --uid 10001 appuser && chown -R appuser:appuser /app
+RUN useradd --create-home --uid 10001 appuser \
+    && mkdir -p /app/data/packages /app/data/base_resumes \
+    && chown -R appuser:appuser /app
 USER appuser
 
 EXPOSE 8000

@@ -50,7 +50,7 @@ def test_upgrade_downgrade_upgrade_roundtrip(scratch_database_url: str) -> None:
 
         with engine.connect() as conn:
             version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            assert version == "0001_initial_schema"
+            assert version == "0002_phase2_seed_metadata"
             weight_count = conn.execute(text("SELECT count(*) FROM scoring_weights")).scalar_one()
             assert weight_count == 1
 
@@ -83,6 +83,6 @@ def test_vercel_setup_run_migrations_reaches_head(scratch_database_url: str) -> 
         assert len(tables) == 20
         with engine.connect() as conn:
             version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            assert version == "0001_initial_schema"
+            assert version == "0002_phase2_seed_metadata"
     finally:
         engine.dispose()
