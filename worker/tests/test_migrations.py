@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import make_url
 
+from app.vercel_setup import run_migrations
 from tests.conftest import get_test_database_url, run_alembic
 
 pytestmark = pytest.mark.integration
@@ -70,3 +71,18 @@ def test_alembic_check_reports_no_model_drift(scratch_database_url: str) -> None
     assert up.returncode == 0, up.stderr
     check = run_alembic(scratch_database_url, "check")
     assert check.returncode == 0, check.stdout + check.stderr
+
+
+def test_vercel_setup_run_migrations_reaches_head(scratch_database_url: str) -> None:
+    run_migrations(scratch_database_url)
+
+    engine = create_engine(scratch_database_url)
+    try:
+        tables = set(inspect(engine).get_table_names())
+        assert "applications" in tables
+        assert len(tables) == 20
+        with engine.connect() as conn:
+            version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+            assert version == "0001_initial_schema"
+    finally:
+        engine.dispose()

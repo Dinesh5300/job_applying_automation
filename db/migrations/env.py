@@ -14,12 +14,17 @@ from sqlalchemy import engine_from_config, pool
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # Keep application loggers (for example app.vercel_setup) enabled when
+    # migrations run in-process from the Vercel build hook.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
 
 
 def get_database_url() -> str:
+    configured = config.attributes.get("database_url")
+    if isinstance(configured, str) and configured.strip():
+        return normalize_database_url(configured)
     url = os.environ.get("DATABASE_URL") or config.get_main_option("sqlalchemy.url")
     if not url:
         raise RuntimeError("DATABASE_URL is not set and no sqlalchemy.url fallback exists")

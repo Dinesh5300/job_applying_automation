@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
@@ -10,10 +11,26 @@ from typing import Literal
 from job_db.session import normalize_database_url
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
 
 from app.policy.types import AutoSubmitMode, SafetyConfig
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
+_LOOPBACK_HOSTS = frozenset({"localhost", "::1", "0.0.0.0"})
+
+
+def is_vercel_environment() -> bool:
+    """True when code is running in a Vercel build or runtime environment."""
+    return bool(os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV"))
+
+
+def is_loopback_database_url(database_url: str) -> bool:
+    """True when the URL points at the local machine (unreachable from Vercel)."""
+    try:
+        host = (make_url(normalize_database_url(database_url)).host or "").strip().lower()
+    except Exception:
+        return False
+    return host in _LOOPBACK_HOSTS or host.startswith("127.")
 
 
 class Settings(BaseSettings):
@@ -76,6 +93,11 @@ class Settings(BaseSettings):
         if upper not in allowed:
             raise ValueError(f"log_level must be one of {sorted(allowed)}")
         return upper
+
+    @property
+    def database_url_configured(self) -> bool:
+        """True when database_url came from env/.env instead of the local default."""
+        return "database_url" in self.model_fields_set
 
     @property
     def adapter_allowlist(self) -> frozenset[str]:

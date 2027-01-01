@@ -96,7 +96,7 @@ one daemon (the project Root Directory must be the repo root):
 | Name | Kind | Root | Exposure | Notes |
 | --- | --- | --- | --- | --- |
 | `dashboard` | Next.js service | `dashboard/` | Public, catch-all `/(.*)` | Calls the API through its server-side `/api/status` Route Handler. |
-| `api` | FastAPI service | `worker/` | Internal only | `app.main:app`; the dashboard binding injects `API_URL` at runtime. |
+| `api` | FastAPI service | `worker/` | Internal only | Entrypoint `app/main.py` (FastAPI `app`); the dashboard binding injects `API_URL` at runtime. |
 | `worker` | Daemon | `.` (Dockerfile `worker/Dockerfile`) | Internal, no ingress | Runs `python -m app.worker` in `iad1`, 1 instance. |
 
 - **`db/` is not a Vercel service.** It is the `job-db` Python package
@@ -108,8 +108,20 @@ one daemon (the project Root Directory must be the repo root):
 - **Migrations:** the API service runs `python -m app.vercel_setup` as its
   Vercel build hook (`[tool.vercel.scripts] build` in `worker/pyproject.toml`).
   It applies `alembic upgrade head` under a PostgreSQL session advisory lock so
-  overlapping builds/deploys serialize. Use a separate database for Preview and
-  Production so preview builds cannot migrate production.
+  overlapping builds/deploys serialize. For the advisory lock, a direct/unpooled
+  connection is preferred: the hook checks `MIGRATION_DATABASE_URL`, then
+  `DATABASE_URL_UNPOOLED` (Neon-style), then `DATABASE_URL`. Use a separate
+  database for Preview and Production so preview builds cannot migrate production.
+- **No database configured yet:** if the Vercel environment has no explicit
+  hosted PostgreSQL URL (or only a `localhost`/`127.0.0.1` URL copied from local
+  development, or the configured database cannot be reached during the build),
+  the build hook logs a warning and skips migrations instead of failing the
+  build. The deployment still goes live: `/health` and `/api/v1/status` work
+  (so the dashboard status page loads with safe defaults), `/health/ready`
+  returns 503, and the `worker` daemon stays up idle. Add a hosted PostgreSQL
+  URL in Vercel (Settings → Environment Variables, or a Marketplace database
+  integration) and create a **new deployment** to apply migrations and enable
+  database-backed readiness.
 - **Binding (who calls whom):** `dashboard` calls `api` using the caller-side
   binding `{ "type": "service", "service": "api", "format": "url", "env": "API_URL" }`.
   Vercel injects `API_URL` at runtime into the dashboard's server function. Do
@@ -119,9 +131,11 @@ one daemon (the project Root Directory must be the repo root):
   `/api/status`; `dashboard/app/api/status/route.ts` server-side fetches
   `${API_URL}/api/v1/status`. The FastAPI service therefore stays private and
   needs no CORS configuration for the dashboard.
-- **Environment:** set `DATABASE_URL` and the safe-default flags (`DRY_RUN=true`,
-  `AUTO_SUBMIT_MODE=off`, etc.) for the Vercel project. Do not commit `.env`.
-  Add real secrets only when a later phase needs them.
+- **Environment:** the safe-default flags (`DRY_RUN=true`,
+  `AUTO_SUBMIT_MODE=off`, etc.) already match the built-in defaults, so no
+  variables are required just to get the deployment live. Set `DATABASE_URL`
+  only when you have hosted PostgreSQL. Do not commit `.env`; add real secrets
+  only when a later phase needs them.
 - **Verification locally:** Vercel CLI commands such as `vercel build` require a
   Vercel login and a linked project, and `db_backup.py` needs a reachable
   database. From this workspace without Vercel auth or hosted Postgres, local

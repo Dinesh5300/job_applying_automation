@@ -4,7 +4,7 @@
     "api": {
       "root": "worker/",
       "framework": "fastapi",
-      "entrypoint": "app.main:app"
+      "entrypoint": "app/main.py"
     },
     "dashboard": {
       "root": "dashboard/",
