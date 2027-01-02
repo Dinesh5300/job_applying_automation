@@ -135,7 +135,7 @@ def test_generate_package_success_grounded_pdf_and_usage_logs(
     # Every model call goes through the router, strong tier, and logs llm_usage.
     usages = list(db_session.scalars(select(LlmUsage).order_by(LlmUsage.id)).all())
     assert [row.purpose for row in usages] == ["tailor_draft", "entailment_audit"]
-    assert all(row.tier == "strong" and row.model == "gemini-2.5-pro" for row in usages)
+    assert all(row.tier == "strong" and row.model == "gemini-helium" for row in usages)
     assert all(row.cost_usd > 0 for row in usages)
 
     # Prompt contains only usable verified facts; roadmap/unverified facts and secrets excluded.

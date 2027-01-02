@@ -61,9 +61,9 @@ class Settings(BaseSettings):
 
     # Phase 2: LLM router (Gemini API; the key never leaves the backend).
     gemini_api_key: str = Field(default="", repr=False)
-    llm_cheap_model: str = "gemini-2.5-flash-lite"
-    llm_strong_model: str = "gemini-2.5-pro"
-    llm_timeout_seconds: float = Field(default=60.0, gt=0)
+    llm_cheap_model: str = "gemini-3.5-flash-lite"
+    llm_strong_model: str = "gemini-helium"
+    llm_timeout_seconds: float = Field(default=120.0, gt=0)
 
     # Phase 2: package generator / candidate profile used in generated documents.
     package_storage_dir: str = ""

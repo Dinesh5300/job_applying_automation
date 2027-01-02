@@ -104,8 +104,8 @@ def test_status_exposes_llm_public_status_without_api_key(
     body = response.json()
     assert body["llm"] == {
         "configured": True,
-        "cheap_model": "gemini-2.5-flash-lite",
-        "strong_model": "gemini-2.5-pro",
+        "cheap_model": "gemini-3.5-flash-lite",
+        "strong_model": "gemini-helium",
     }
     assert body["storage"] == {"backend": "local", "configured": True, "bucket": None}
     assert SECRET_KEY not in response.text

@@ -116,7 +116,10 @@ class GeminiProvider:
         raw_usage = data.get("usageMetadata")
         usage: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
         prompt_tokens = _non_negative_int(usage.get("promptTokenCount"))
-        completion_tokens = _non_negative_int(usage.get("candidatesTokenCount"))
+        # Output pricing includes thinking tokens, so count them for the daily cap.
+        completion_tokens = _non_negative_int(
+            usage.get("candidatesTokenCount")
+        ) + _non_negative_int(usage.get("thoughtsTokenCount"))
         request_id = data.get("responseId") if isinstance(data.get("responseId"), str) else None
         return LlmProviderResult(
             text=text,

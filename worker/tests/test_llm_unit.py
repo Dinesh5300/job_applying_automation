@@ -56,8 +56,8 @@ def test_settings_llm_status_never_exposes_api_key() -> None:
     status = settings.llm_public_status()
     assert status == {
         "configured": True,
-        "cheap_model": "gemini-2.5-flash-lite",
-        "strong_model": "gemini-2.5-pro",
+        "cheap_model": "gemini-3.5-flash-lite",
+        "strong_model": "gemini-helium",
     }
     assert SECRET_KEY not in repr(status)
     assert SECRET_KEY not in repr(settings)
@@ -122,6 +122,28 @@ def test_gemini_provider_sends_key_in_header_not_url_and_parses_usage(
     assert body["generationConfig"]["responseMimeType"] == "application/json"
     assert body["generationConfig"]["responseSchema"] == {"type": "object"}
     assert body["generationConfig"]["maxOutputTokens"] == 256
+
+
+def test_gemini_provider_counts_thinking_tokens_in_completion_tokens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_urlopen(
+        request: urllib.request.Request, timeout: float | None = None
+    ) -> _FakeResponse:
+        payload = {
+            "candidates": [{"content": {"parts": [{"text": '{"ok": true}'}]}}],
+            "usageMetadata": {
+                "promptTokenCount": 16,
+                "candidatesTokenCount": 14,
+                "thoughtsTokenCount": 125,
+            },
+        }
+        return _FakeResponse(json.dumps(payload).encode("utf-8"))
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    result = GeminiProvider(SECRET_KEY).generate(model="gemini-helium", system="", prompt="hello")
+    assert result.prompt_tokens == 16
+    assert result.completion_tokens == 139
 
 
 def test_gemini_provider_handles_http_errors_without_leaking_key(

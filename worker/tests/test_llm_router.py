@@ -42,7 +42,7 @@ def _usage(
     return LlmUsage(
         occurred_at=occurred_at,
         tier=tier,
-        model="gemini-2.5-pro",
+        model="gemini-helium",
         purpose=purpose,
         prompt_tokens=1,
         completion_tokens=1,
@@ -60,16 +60,16 @@ def test_router_selects_tiers_and_logs_llm_usage(db_session: Session) -> None:
     )
     cheap = router.generate(LlmRequest(tier="cheap", purpose="jd_parse", prompt="parse jd"))
     strong = router.generate(LlmRequest(tier="strong", purpose="tailoring", prompt="write bullets"))
-    assert cheap.model == "gemini-2.5-flash-lite"
+    assert cheap.model == "gemini-3.5-flash-lite"
     assert cheap.tier.value == "cheap"
-    assert cheap.cost_usd == Decimal("0.000068")
+    assert cheap.cost_usd == Decimal("0.000360")
     assert cheap.budget.level is BudgetLevel.OK
-    assert strong.model == "gemini-2.5-pro"
+    assert strong.model == "gemini-helium"
     assert strong.tier.value == "strong"
-    assert strong.cost_usd == Decimal("0.001450")
+    assert strong.cost_usd == Decimal("0.001200")
     assert [call.model for call in provider.calls] == [
-        "gemini-2.5-flash-lite",
-        "gemini-2.5-pro",
+        "gemini-3.5-flash-lite",
+        "gemini-helium",
     ]
 
     rows = db_session.scalars(select(LlmUsage).order_by(LlmUsage.id)).all()
@@ -77,11 +77,11 @@ def test_router_selects_tiers_and_logs_llm_usage(db_session: Session) -> None:
     for row in rows:
         db_session.refresh(row)
     assert [row.tier for row in rows] == ["cheap", "strong"]
-    assert [row.model for row in rows] == ["gemini-2.5-flash-lite", "gemini-2.5-pro"]
+    assert [row.model for row in rows] == ["gemini-3.5-flash-lite", "gemini-helium"]
     assert [row.purpose for row in rows] == ["jd_parse", "tailoring"]
     assert [row.total_tokens for row in rows] == [320, 320]
-    assert rows[0].cost_usd == Decimal("0.000068")
-    assert rows[1].cost_usd == Decimal("0.001450")
+    assert rows[0].cost_usd == Decimal("0.000360")
+    assert rows[1].cost_usd == Decimal("0.001200")
     assert rows[0].request_id == "fake-request-0"
     assert rows[1].request_id == "fake-request-1"
     assert all(row.latency_ms is not None and row.latency_ms >= 0 for row in rows)

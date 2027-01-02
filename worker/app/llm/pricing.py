@@ -36,6 +36,11 @@ class ModelPricing:
 
 
 DEFAULT_PRICING: dict[str, ModelPricing] = {
+    # Current defaults (paid-tier list prices, USD per 1M tokens; output includes thinking tokens).
+    "gemini-3.5-flash-lite": ModelPricing(Decimal("0.30"), Decimal("2.50")),
+    "gemini-helium": ModelPricing(Decimal("1.50"), Decimal("7.50")),
+    "gemini-3.8-flash": ModelPricing(Decimal("1.50"), Decimal("7.50")),
+    # Legacy models kept registered for historical usage rows/rollback.
     "gemini-2.5-flash-lite": ModelPricing(Decimal("0.10"), Decimal("0.40")),
     "gemini-2.5-flash": ModelPricing(Decimal("0.30"), Decimal("2.50")),
     "gemini-2.5-pro": ModelPricing(Decimal("1.25"), Decimal("10.00")),
