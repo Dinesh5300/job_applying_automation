@@ -7,6 +7,9 @@ Spec tables (14):
 
 Plan v2 additions (5):
   audit_log, portal_policies, scoring_weights, eval_cases, task_queue
+
+Phase 3 addition (1):
+  scout_cursors
 """
 
 from __future__ import annotations
@@ -659,6 +662,42 @@ class TaskQueue(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
     )
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ScoutCursor(Base):
+    """Per-target conditional-fetch cursor (ETag/Last-Modified/status) for scouts."""
+
+    __tablename__ = "scout_cursors"
+    __table_args__ = (
+        CheckConstraint(
+            "platform IN ('greenhouse', 'lever', 'ashby', 'careers')", name="platform_valid"
+        ),
+        CheckConstraint("consecutive_failures >= 0", name="consecutive_failures_non_negative"),
+        Index("ix_scout_cursors_portal_id", "portal_id"),
+        Index("ix_scout_cursors_last_checked_at", "last_checked_at"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    target_key: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    platform: Mapped[str] = mapped_column(Text, nullable=False)
+    portal_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("portals.id", ondelete="SET NULL"), nullable=True
+    )
+    etag: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_modified: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_http_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    consecutive_failures: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
 
 
 class AgentRun(Base):

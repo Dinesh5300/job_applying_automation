@@ -45,14 +45,25 @@ def test_upgrade_downgrade_upgrade_roundtrip(scratch_database_url: str) -> None:
         tables = set(inspect(engine).get_table_names())
         assert "applications" in tables
         assert "task_queue" in tables
+        assert "scout_cursors" in tables
         assert "alembic_version" in tables
-        assert len(tables) == 20
+        assert len(tables) == 21
 
         with engine.connect() as conn:
             version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            assert version == "0002_phase2_seed_metadata"
+            assert version == "0003_phase3_portals_eval_seed"
             weight_count = conn.execute(text("SELECT count(*) FROM scoring_weights")).scalar_one()
             assert weight_count == 1
+            portal_count = conn.execute(text("SELECT count(*) FROM portals")).scalar_one()
+            assert portal_count == 4
+            policy_count = conn.execute(text("SELECT count(*) FROM portal_policies")).scalar_one()
+            assert policy_count == 4
+            auto_submit_count = conn.execute(
+                text("SELECT count(*) FROM portal_policies WHERE auto_submit_allowed = true")
+            ).scalar_one()
+            assert auto_submit_count == 0
+            eval_count = conn.execute(text("SELECT count(*) FROM eval_cases")).scalar_one()
+            assert eval_count >= 10
 
         down = run_alembic(scratch_database_url, "downgrade", "base")
         assert down.returncode == 0, down.stderr
@@ -80,9 +91,10 @@ def test_vercel_setup_run_migrations_reaches_head(scratch_database_url: str) -> 
     try:
         tables = set(inspect(engine).get_table_names())
         assert "applications" in tables
-        assert len(tables) == 20
+        assert "scout_cursors" in tables
+        assert len(tables) == 21
         with engine.connect() as conn:
             version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            assert version == "0002_phase2_seed_metadata"
+            assert version == "0003_phase3_portals_eval_seed"
     finally:
         engine.dispose()

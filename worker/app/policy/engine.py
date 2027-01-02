@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from decimal import Decimal
 
-from app.policy import budget, dedup, facts, redaction, routing
+from app.policy import budget, dedup, facts, redaction, routing, scoring
 from app.policy.budget import BudgetDecision
 from app.policy.dedup import DedupCandidate, DedupDecision
 from app.policy.facts import (
@@ -17,6 +17,7 @@ from app.policy.facts import (
     KeywordReport,
     ReadabilityReport,
 )
+from app.policy.scoring import ScoreDecision, ScoringInput, ScoringWeights
 from app.policy.types import (
     ActorType,
     PolicyDecision,
@@ -37,6 +38,9 @@ __all__ = [
     "PolicyEngine",
     "ReadabilityReport",
     "SafetyConfig",
+    "ScoreDecision",
+    "ScoringInput",
+    "ScoringWeights",
 ]
 
 
@@ -102,6 +106,15 @@ class PolicyEngine:
             date_window_days=date_window_days,
             title_similarity_threshold=title_similarity_threshold,
         )
+
+    def score_job(
+        self,
+        candidate: ScoringInput,
+        weights: ScoringWeights | None = None,
+        *,
+        now: datetime | None = None,
+    ) -> ScoreDecision:
+        return scoring.evaluate_scoring(candidate, weights, now=now)
 
     def evaluate_llm_budget(self, spent_usd: Decimal | int | float | str) -> BudgetDecision:
         return budget.evaluate_llm_budget(spent_usd, self.config.daily_llm_cost_cap_usd)

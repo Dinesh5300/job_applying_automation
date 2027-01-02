@@ -70,6 +70,7 @@ def create_app(
             "safety": resolved.public_status(),
             "llm": resolved.llm_public_status(),
             "storage": resolved.storage_public_status(),
+            "telegram": resolved.telegram_public_status(),
             "thresholds": {
                 "telegram_alert_min_score": str(TELEGRAM_ALERT_MIN_SCORE),
                 "tailor_min_score": str(TAILOR_MIN_SCORE),

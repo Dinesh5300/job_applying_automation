@@ -6,42 +6,55 @@ scouts roles, scores them against a strict domain-first rubric, tailors
 evidence-backed application packages, routes submissions through an executable
 safety policy engine, and tracks replies.
 
-**Current status: Phase 2 — Fact Bank + Package Generator.** Phase 1 delivered
-the monorepo, database schema, executable policy engine, durable task queue,
-API health/status endpoints, minimal dashboard, CI, and backup/restore drill.
-Phase 2 adds the human-verified Fact Bank, base-resume registry, LLM router
+**Current status: Phase 3 — public-ATS scouts, ranker, dedup, and Telegram
+plumbing are complete and live-smoke verified.** Phase 1 delivered the
+monorepo, database schema, executable policy engine, durable task queue, API
+health/status endpoints, minimal dashboard, CI, and backup/restore drill.
+Phase 2 added the human-verified Fact Bank, base-resume registry, LLM router
 (cheap/strong tiers, IST-day cost cap, `llm_usage` logging), evidence-grounded
-package generator (fact gate, numeric check, independent second-pass
-entailment audit, one auto-revision then dead-letter), keyword policy,
-readability + contact grounding, ATS one-page PDF renderer/checker, and
-`/api/v1` endpoints. The candidate seed bundle is imported into the local DB
-(56 facts `F001`–`F056`, all human-verified after starting `unverified`; 7
-roadmap facts kept separate) and all 10 base-resume variants are rendered as
-ATS-checked one-page PDFs stored through local / S3-compatible object storage.
-Phase 3+ (scouts, ranker, Telegram, executor, mail tracker, watchdog, full
-dashboard, voice briefing) is not built yet.
+package generator (fact gate, numeric check, independent second-pass entailment
+audit, one auto-revision then dead-letter), keyword policy, readability +
+contact grounding, ATS one-page PDF renderer/checker, and `/api/v1` endpoints.
+The candidate seed bundle is imported into the local DB (56 facts `F001`–`F056`,
+all human-verified after starting `unverified`; 7 roadmap facts kept separate)
+and all 10 base-resume variants are rendered as ATS-checked one-page PDFs.
+Phase 3 adds the Greenhouse/Lever/Ashby (+ JSON-LD careers) read-only scouts
+with robots.txt and conditional fetch, canonical-JD normalization and pay
+parsing, fingerprint + fuzzy dedup, the deterministic five-component scorer
+with title-first hard rejects and an internship/new-grad seniority gate,
+Telegram alert plumbing, and the durable scout/ranker agent runner. A
+read-only live smoke against six starter boards inserted 564 listings and
+correctly rejected 478 off-target/senior roles while queueing 40 on-target
+roles for Phase 4 tailoring. Phase 4+ (tailor queue handler, executor +
+approval queue, mail tracker, watchdog, full dashboard, voice briefing) is not
+built yet.
 
 ## Repository layout
 
 ```
 worker/                 Python 3.12 worker + FastAPI service
   app/policy/           Executable policy engine (routing, fact gate, dedup, budget, redaction,
-                        readability, contact grounding)
+                        readability, contact grounding) + Phase 3 pure scorer (scoring.py) + evals
+  app/agents/           Phase 3 runtime agents: scout, ranker, shared task/lease helpers, runner
+  app/sources/          Public ATS adapters (Greenhouse/Lever/Ashby), JSON-LD careers, robots,
+                        conditional HTTP fetch, scout target parsing
   app/queue.py          Durable PostgreSQL task queue (SELECT ... FOR UPDATE SKIP LOCKED)
   app/llm/              LLM router: tiers, pricing, Gemini REST provider, llm_usage logging, cap
   app/services/         Fact Bank, base resumes, storage (local/S3), reference resume PDFs,
-                        seed import, package generator, validation, ATS PDF, audit
+                        seed import, package generator, validation, ATS PDF, audit, job
+                        normalizer/ingest (dedup), Telegram notifier
   app/api/              Phase 2 FastAPI router (/api/v1) + fail-closed DB session dependency
-  app/config.py         pydantic-settings config with safe defaults
+  app/config.py         pydantic-settings config with safe defaults + scout/Telegram settings
   app/main.py           FastAPI app (/health, /health/ready, /api/v1/status, /api/v1/*)
   app/seed_import.py    CLI: import seed facts (unverified -> verified) + register base resumes
-  app/worker.py         Foundation worker process (later hosts the 7 runtime agents)
+  app/worker.py         Worker process: Phase 3 scout/ranker loop (--check pings the DB)
   app/vercel_setup.py   Vercel API build hook: Alembic upgrade head under an advisory lock
   tests/                Unit tests + PostgreSQL integration tests (fake LLM provider; no network)
 db/                     PostgreSQL 16 schema (SQLAlchemy 2 + Alembic); library, not a service
   job_db/models.py      14 spec tables + audit_log, portal_policies, scoring_weights,
-                        eval_cases, task_queue
-  migrations/           Alembic environment + 0001_initial_schema, 0002_phase2_seed_metadata
+                        eval_cases, task_queue, scout_cursors
+  migrations/           Alembic env + 0001_initial_schema, 0002_phase2_seed_metadata,
+                        0003_phase3_portals_eval_seed (portals/policies, eval cases, cursors)
 dashboard/              Next.js App Router + TypeScript + Tailwind v4 (status page)
   app/api/status/       Route Handler bridge to the private FastAPI service
 scripts/
@@ -108,10 +121,16 @@ Pop-Location
 ```
 
 The API container runs `alembic -c /app/db/alembic.ini upgrade head` before
-starting uvicorn. The worker is a foundation process that verifies config + DB
-connectivity and idles until later phases add runtime agents. Base-resume PDFs
-written to host `data/base_resumes/` are bind-mounted into the api/worker
-containers at `/app/data/base_resumes` so local downloads work end to end.
+starting uvicorn. The worker now runs the Phase 3 scout/ranker loop against the
+durable queue (`python -m app.worker`); the Phase 4+ handlers are not enabled
+yet. Base-resume PDFs written to host `data/base_resumes/` are bind-mounted into
+the api/worker containers at `/app/data/base_resumes` so local downloads work
+end to end. The `api`/`worker` images were rebuilt from the Phase 3 code and
+all four compose services are healthy; the rebuilt worker's first due cycle
+re-fetched the six boards with conditional headers and received live
+`304 Not Modified` responses. (The initial Phase 3 data smoke was run
+host-side against the compose Postgres before a Windows Code Integrity policy
+blocked the host Python's psycopg DLLs; see the environment note below.)
 
 ## Vercel deployment (one project, multiple services)
 
@@ -317,10 +336,111 @@ has not been exercised against a live Supabase bucket because no storage
 credentials exist yet (set them in `.env` and run `--resync-storage`); pricing
 table values must be kept current for accurate cap accounting.
 
+## Scouts, Ranker and Telegram (Phase 3)
+
+### Public sources (`worker/app/sources/`)
+
+- Read-only public JSON boards only: Greenhouse
+  (`boards-api.greenhouse.io/v1/boards/{token}/jobs?content=true`), Lever
+  (`api.lever.co/v0/postings/{site}?mode=json`), Ashby
+  (`api.ashbyhq.com/posting-api/job-board/{board}?includeCompensation=true`),
+  plus a JSON-LD `JobPosting` careers adapter (fixture-verified; no live target
+  yet). No login, CAPTCHA, Cloudflare bypass, or rate-limit evasion exists.
+- Every target needs an enabled `portals` row + a matching `portal_policies`
+  row; all four seeded sources have `auto_submit_allowed=false`. `robots.txt`
+  is fetched and enforced per platform (fail closed if it cannot be read), and
+  Lever's `Crawl-delay: 1` is respected.
+- Conditional fetches send stored ETag / Last-Modified; a 304 only updates the
+  cursor. `scout_cursors` stores the per-target cursor, last HTTP status,
+  success/error timestamps and consecutive failures; every fetch writes a
+  `portal_status_checks` row (`ok`, or `degraded` on zero yield; failures
+  persist the error and re-raise so the task retries, then dead-letters).
+- Targets come from `SCOUT_TARGETS` (JSON array; starter set in
+  `.env.example`: Figure AI, Locus Robotics, Path Robotics, Zoox, Physical
+  Intelligence, Dexmate) and `SCOUT_INTERVAL_SECONDS` (default 3600). The
+  scheduler enqueues one scout task per due target with a time-bucket dedupe
+  key; `AUTOMATION_PAUSED=true` schedules nothing.
+
+### Normalization, dedup and ingest
+
+`job_normalizer.py` maps each feed's fields to `job_listings` columns and
+parses compensation into raw text + amount/currency/period/type/confidence
+(monthly stipends are annualized only for threshold comparison, never compared
+directly to LPA). `job_ingest.py` computes the exact fingerprint hashes
+(`canonical_url_hash`, `company_role_location_hash`); exact duplicates are
+skipped, while fuzzy matches (same normalized company + title/location window)
+are **not inserted** and write one `job.dedup_fuzzy_review` audit row per
+candidate URL. New listings start at `discovered` and enqueue one idempotent
+`ranker:job:{id}` task.
+
+### Scorer (`worker/app/policy/scoring.py`)
+
+Pure, DB-free and weight-driven from the active `scoring_weights` row (v1 =
+domain 40 / compensation 25 / freshness 15 / location-eligibility 15 / portal
+5). Key rules:
+
+- **Title-first domain gate.** Hard-reject patterns (sales, BD, marketing, HR,
+  procurement/supply-chain/warehouse, production/trades/technician/operator/
+  quality/maintenance, legal/finance/people, generic operations/support/PM,
+  design/UX, security/IT, coordinator/shift/pilot, …) apply to the title before
+  any keyword matching. Domain keywords in the title classify directly
+  (Robotics/Autonomy/Control, Embedded/Firmware, Edge AI/CV/Simulation).
+- **Strict JD fallback.** A title without a domain keyword only falls through
+  to the description when it names a technical family (engineer, developer,
+  research/scientist, hardware/electrical/mechanical/controls/automation/
+  embedded/firmware/middleware/integration/test/validation/algorithm/
+  simulation/systems/robotics) **and** the JD contains a concrete signal
+  (ROS 2, SLAM, kinematics, manipulation, motion planning, embedded/firmware/
+  STM32/CAN/motor control, computer vision, deep learning, perception, …).
+  Company boilerplate such as "we build autonomous humanoid robots" and generic
+  words (`robot`, `autonomy`, `humanoid`, `simulation`, MATLAB) cannot classify
+  a procurement, warehouse, quality or developer-productivity role.
+- **Seniority gate.** Non-internship titles containing senior/staff/principal/
+  lead/manager/director/supervisor/head/vp/chief/architect/… are hard-rejected
+  as `seniority_not_target` (internship titles are exempt, e.g. "Senior Year
+  Intern"); the matched domain tier is retained in `reasons` for analytics.
+- Undisclosed pay uses the neutral 50 baseline (never a guessed number);
+  freshness uses `min(posted_at, first_seen_at)` with uncertain-posted
+  flagging; location scores Bengaluru/Remote-India highest and overseas
+  low; eligibility weights internships and 2027 new-grad roles highest.
+- Decisions: hard-rejected → listing `rejected`, total 0, no tasks/alerts;
+  score ≥ 60 → `tailor` task `job.prioritized` (one active task per job);
+  score ≥ 80 → Telegram alert; `auto_submit_eligible` is a computed flag only
+  (friendly ATS + no CAPTCHA + ≥ 70) and never submits anything.
+- `app/policy/evals.py` runs the 11 migration-seeded eval cases (5 scoring,
+  3 JD-parse, 3 dedup). Weight changes require user approval and green evals.
+
+### Telegram and the runner
+
+`services/telegram.py` sends Bot API messages for ≥80 scores. Missing
+`TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` or a delivery error is recorded
+(`telegram_alert=null` or a `job.telegram_alert_failed` audit row) but never
+crashes or dead-letters the ranker; successful sends write
+`job.telegram_alerted`. Token/chat id are `repr=False`, redacted from logs and
+exposed via `/api/v1/status` only as `telegram.configured: bool`.
+
+```powershell
+# One scheduling+drain pass (JSON summary on stdout), from worker/
+.\.venv\Scripts\python.exe -m app.agents.runner --once
+# Long-running loop (same code path as the worker container command)
+.\.venv\Scripts\python.exe -m app.worker
+```
+
+### Phase 3 live smoke result (2027-01-02, read-only)
+
+Six starter boards returned HTTP 200 with robots allowed: 577 listings seen,
+564 inserted, 2 exact duplicates, 11 fuzzy-review, 0 invalid. After the
+title-first/seniority scoring fix: 478 hard-rejected (421 unrelated-domain,
+57 seniority), 86 scored, 40 ≥60 (tailor tasks queued for Phase 4), 46 below
+the tailor line, 0 ≥80 — expected because all six boards are US-location with
+mostly undisclosed pay and the rubric is India-first; India/Remote-India
+sources are a later-phase gap. 6/6 portal checks `ok`, 0 requeues/dead-letters/
+errors. Telegram was not configured, so no messages were sent.
+
 ## Verification commands
 
 Run these from the repo root unless noted. They are the exact commands verified
-for Phases 1–2 (see `.github/workflows/ci.yml` for the Linux equivalents).
+for Phases 1–3 (see `.github/workflows/ci.yml` for the Linux equivalents).
 
 ```powershell
 # Environment gate (must exit 0)
@@ -340,8 +460,14 @@ Push-Location worker
 
 # Full suite: unit + PostgreSQL integration (Fact Bank, seed import, reference
 # resume PDFs, storage, LLM router, package generator, Phase 2 API, migration
-# roundtrip, queue SKIP LOCKED)
+# roundtrip, queue SKIP LOCKED, Phase 3 scoring/sources/ingest/agents)
+# Current verified total: 392 passed (2027-01-02). Add -o addopts="" for the
+# explicit count because pyproject.toml's addopts already sets -q.
 .\.venv\Scripts\python.exe -m pytest
+
+# Phase 3 read-only live smoke (still inside worker/; requires SCOUT_TARGETS
+# in .env + Postgres at migration head; Telegram creds optional). JSON summary.
+.\.venv\Scripts\python.exe -m app.agents.runner --once
 
 # Seed import (idempotent; start unverified -> user verify; register 10 PDFs)
 # Requires data\seed\ on disk. Add --resync-storage after configuring S3/Supabase.
@@ -393,12 +519,14 @@ PostgreSQL is not running.
 | `facts.py` | Fact gate: cited known verified fact with evidence + source, roadmap facts never shown as proven, every number must appear in cited evidence, entailment must pass. Keyword report splits matched / missing / cannot-claim and enforces a density cap. Readability (Flesch floor + bullet word cap) and contact grounding (emails/phones/URLs must be allowed) live here too. |
 | `dedup.py` | Layer-1 canonical URL + company/role/location SHA-256 fingerprints; layer-2 fuzzy review (same company + location, ≥ 0.9 title similarity, 7-day window). |
 | `budget.py` | IST-day (UTC+05:30) boundaries in UTC; LLM cost alert at 80%, hard stop at 100%, zero cap always stops. |
-| `redaction.py` | Redacts emails, Indian phone numbers, API tokens, bearer/JWT strings, and sensitive mapping keys. Applied to logs via `RedactingLogFilter`. |
+| `scoring.py` | Phase 3 pure scorer: title-first domain hard rejects + technical-family JD fallback, seniority gate, five weighted components, thresholds (80/60/70), versioned `ScoringWeights`. |
+| `evals.py` | Runs the migration-seeded scoring/JD-parse/dedup eval cases against current rules; used by tests and future weight-change approval. |
+| `redaction.py` | Redacts emails, Indian phone numbers, Telegram tokens, API tokens, bearer/JWT strings, and sensitive mapping keys. Applied to logs via `RedactingLogFilter`. |
 | `engine.py` | `PolicyEngine` facade combining all of the above. |
 
 ## Database
 
-19 application tables + `alembic_version`:
+20 application tables + `alembic_version`:
 
 - Spec tables (14): `verified_facts`, `base_resumes`, `portals`, `job_listings`,
   `job_scores`, `application_packages`, `applications`, `email_events`,
@@ -407,6 +535,8 @@ PostgreSQL is not running.
 - Plan v2 additions (5): `audit_log`, `portal_policies`, `scoring_weights`
   (versioned, single active row, seeded with Plan v2 defaults 40/25/15/15/5),
   `eval_cases`, `task_queue`.
+- Phase 3 addition (1): `scout_cursors` (per-target ETag/Last-Modified, status
+  and consecutive failures).
 
 Safety invariants are enforced by database CHECK constraints and partial unique
 indexes as well as the policy engine — e.g. `captcha_allowed = false` always,
@@ -415,6 +545,8 @@ gated portals can never auto-submit, active scoring weights require
 a `DRY-RUN-…` receipt, and active `task_queue` dedupe keys are unique.
 Migration `0002_phase2_seed_metadata` adds the unique `verified_facts.code`
 seed key plus base-resume mapping/storage columns and their CHECK constraints.
+Migration `0003_phase3_portals_eval_seed` adds `scout_cursors`, seeds the four
+public sources + policies (`auto_submit_allowed=false`) and the 11 eval cases.
 
 ## Backup and restore drill
 
@@ -438,5 +570,13 @@ scratch database. `backups/` is gitignored.
   that needs them and never committed.
 - Docker Desktop on Windows can stall npm registry connections over IPv6; the
   dashboard `Dockerfile` sets `NODE_OPTIONS=--dns-result-order=ipv4first`.
+- If a Windows Code Integrity / Application Control policy blocks the venv's
+  unsigned `psycopg`/`mypy` DLLs ("An Application Control policy has blocked
+  this file"), host DB tests and mypy cannot run until the machine owner fixes
+  the policy. Do not disable security tooling; run the suite in a Linux
+  container on the compose network instead (the Phase 3 verification used a
+  temporary `python:3.12-slim` + `uv sync --frozen` image with
+  `DATABASE_URL=postgresql+psycopg://jobapp:jobapp-local@postgres:5432/jobapp`
+  and `TEST_DATABASE_URL=.../jobapp_test`; 392 passed).
 - `scripts/preflight.ps1` remains the environment gate and is expected to exit 0
   with the single workspace-space warning.

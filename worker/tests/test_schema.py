@@ -50,6 +50,7 @@ EXPECTED_TABLES = {
     "portal_status_checks",
     "portals",
     "scoring_weights",
+    "scout_cursors",
     "task_queue",
     "verified_facts",
 }

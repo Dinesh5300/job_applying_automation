@@ -26,6 +26,8 @@ _TOKEN_RE = re.compile(
     r"|xox[baprs]-[A-Za-z0-9\-]{10,}"
     r")\b"
 )
+# Matches both raw tokens and tokens embedded in Bot API URLs (/bot<token>/...).
+_TELEGRAM_TOKEN_RE = re.compile(r"(?<!\d)\d{6,15}:[A-Za-z0-9_-]{25,}\b")
 _BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-]{10,}")
 _JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b")
 
@@ -48,6 +50,7 @@ def redact_pii(text: str) -> str:
     result = _BEARER_RE.sub(f"Bearer {REDACTED_TOKEN}", text)
     result = _TOKEN_RE.sub(REDACTED_TOKEN, result)
     result = _JWT_RE.sub(REDACTED_TOKEN, result)
+    result = _TELEGRAM_TOKEN_RE.sub(REDACTED_TOKEN, result)
     result = _EMAIL_RE.sub(REDACTED_EMAIL, result)
     result = _PHONE_RE.sub(REDACTED_PHONE, result)
     return result

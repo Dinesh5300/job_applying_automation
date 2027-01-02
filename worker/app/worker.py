@@ -1,7 +1,8 @@
 """Worker process entry point.
 
-Phase 1 only verifies configuration and database connectivity and keeps the service
-alive. The seven runtime agents are added in later phases.
+Verifies configuration and database connectivity, then runs the Phase 3 runtime
+agents (scout_bulk, scout_careers, ranker) through the durable Postgres queue.
+Later-phase agents (tailor, executor, tracker, watchdog) are not enabled yet.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from types import FrameType
 from job_db.session import check_connection, make_engine
 from sqlalchemy import Engine
 
+from app.agents.runner import run_worker_loop
 from app.config import (
     Settings,
     get_settings,
@@ -131,9 +133,10 @@ def main(argv: list[str] | None = None, settings: Settings | None = None) -> int
         return 0
 
     logger.info(
-        "Phase 1 foundation worker online; runtime agents are not enabled until later phases"
+        "Phase 3 runtime agents online: scout_bulk, scout_careers, ranker "
+        "(tailor jobs stay queued for Phase 4)"
     )
-    exit_code = _idle_until_stopped(is_stopping)
+    exit_code = run_worker_loop(engine, resolved, is_stopping=is_stopping)
     engine.dispose()
     return exit_code
 

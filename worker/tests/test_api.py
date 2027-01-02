@@ -62,6 +62,31 @@ def test_status_endpoint_exposes_only_safe_flags(migrated_database_url: str) -> 
     assert "password" not in response.text.lower()
 
 
+def test_status_telegram_flag_is_boolean_and_never_leaks_secrets(
+    migrated_database_url: str,
+) -> None:
+    token = "123456789:AAExampleSecretTokenValue_abcdefghij"
+    chat_id = "-1009876543210"
+
+    unconfigured = Settings(_env_file=None, database_url=migrated_database_url)
+    with TestClient(create_app(unconfigured)) as client:
+        body = client.get("/api/v1/status").json()
+    assert body["telegram"] == {"configured": False}
+
+    configured = Settings(
+        _env_file=None,
+        database_url=migrated_database_url,
+        telegram_bot_token=token,
+        telegram_chat_id=chat_id,
+    )
+    with TestClient(create_app(configured)) as client:
+        response = client.get("/api/v1/status")
+    assert response.status_code == 200
+    assert response.json()["telegram"] == {"configured": True}
+    assert token not in response.text
+    assert chat_id not in response.text
+
+
 def test_cors_allows_dashboard_origin(migrated_database_url: str) -> None:
     with _client(migrated_database_url) as client:
         response = client.get("/api/v1/status", headers={"Origin": "http://localhost:3000"})

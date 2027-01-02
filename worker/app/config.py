@@ -86,6 +86,12 @@ class Settings(BaseSettings):
     s3_prefix: str = "job_applying_auto"
     s3_force_path_style: bool = True
 
+    # Phase 3: Telegram alerts + public-source scouting. Secrets never leave the backend.
+    telegram_bot_token: str = Field(default="", repr=False)
+    telegram_chat_id: str = Field(default="", repr=False)
+    scout_targets: str = ""
+    scout_interval_seconds: int = Field(default=3600, ge=1)
+
     @field_validator("auto_submit_mode", mode="before")
     @classmethod
     def _normalize_mode(cls, value: object) -> object:
@@ -130,6 +136,14 @@ class Settings(BaseSettings):
     @property
     def llm_configured(self) -> bool:
         return bool(self.gemini_api_key.strip())
+
+    @property
+    def telegram_configured(self) -> bool:
+        return bool(self.telegram_bot_token.strip() and self.telegram_chat_id.strip())
+
+    def telegram_public_status(self) -> dict[str, object]:
+        """Non-secret Telegram status (never exposes token or chat id)."""
+        return {"configured": self.telegram_configured}
 
     @property
     def local_storage_root(self) -> Path:
